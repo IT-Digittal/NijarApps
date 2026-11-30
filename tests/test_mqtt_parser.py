@@ -111,3 +111,15 @@ class TestParseMessage:
         )
         msg = parse_message("nijar/sensors/topic-slug/co2", payload)
         assert msg.observacion.sensor_urn == "urn:ngsi-ld:Device:nijar:co2:custom-id"
+
+
+def test_payload_bytearray_como_entrega_paho():
+    """paho-mqtt tipa ``MQTTMessage.payload`` como ``bytes | bytearray``."""
+    cuerpo = json.dumps({"valor": 845.2, "unidades": "ppm"}).encode()
+    msg = parse_message("nijar/sensors/smartoffice-01/co2", bytearray(cuerpo))
+    assert msg is not None
+
+
+def test_payload_bytearray_no_utf8():
+    with pytest.raises(MessageParseError):
+        parse_message("nijar/sensors/smartoffice-01/co2", bytearray(b"\xff\xfe"))

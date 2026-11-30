@@ -49,6 +49,8 @@ jobs:
         run: |
           pip install pip-audit
           pip install -e .
+          # setuptools del runner (no es dependencia de la app): al día antes de auditar
+          pip install --upgrade "setuptools>=84.1.0"
           # CVEs sin fix upstream en dependencias transitivas de python-jose (ecdsa)
           # y en setuptools del entorno de build; se documentan y se revisan periódicamente.
           pip-audit --strict --vulnerability-service osv \
