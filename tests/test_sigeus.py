@@ -410,8 +410,11 @@ class TestEventosRsu:
         assert e.punto_latitud == 36.9119 and e.asociacion == "gps"
         assert e.matricula == "2051 LSJ" and e.ruta == "RUTA C/LR2"
         assert e.rutas_planificadas[0] == "RUTA RESTO2A S.ISIDRO."
-        assert not hasattr(e, "personalResources")
-        assert "X" not in repr(e).split("rutas_planificadas")[0].replace("RUTA C/LR", "")
+        from dataclasses import fields
+
+        nombres = {f.name for f in fields(e)}
+        assert not any("personal" in n for n in nombres)
+        assert "'X'" not in repr(e)
 
     def test_parsear_hito_de_servicio(self):
         e = parsear_evento(INICIO_SERVICIO)
