@@ -1,18 +1,25 @@
 """Servicio de la integración siGEUS (Distromel): RSU y limpieza viaria.
 
-Encapsula la configuración y el cliente único del conector. Los KPIs de
-negocio (contenedores, recogidas, papeleras, órdenes de trabajo, flotas) se
-incorporan aquí cuando se disponga de acceso y se hayan capturado los
-endpoints reales del panel; mientras tanto, expone el estado de configuración
-y una comprobación de sesión para el verificador.
+Encapsula la configuración y el cliente único del conector: comprobación de
+sesión para el verificador y lectura de las recogidas de un día (eventos,
+resumen de KPIs e inventario de contenedores vistos), siempre sin datos
+personales del personal de la contrata.
 """
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from nijar_dti.config import Settings, get_settings
-from nijar_dti.connectors.sigeus import ClienteSigeus
+from nijar_dti.connectors.sigeus import (
+    RECURSOS_NIJAR,
+    ClienteSigeus,
+    ContenedorSigeus,
+    EventoRsu,
+    contenedores_desde_eventos,
+    resumen_recogidas,
+)
 
 _cliente: ClienteSigeus | None = None
 
@@ -51,4 +58,31 @@ async def comprobar_acceso() -> dict[str, Any]:
         "customer_code": claims.get("customercode"),
         "site_code": claims.get("sitecode"),
         "sesion_valida": await cliente.comprobar_sesion(),
+    }
+
+
+def recursos_configurados(settings: Settings | None = None) -> tuple[int, ...]:
+    """Vehículos a consultar: ``SIGEUS_RECURSOS`` o los de Níjar por defecto."""
+    s = settings or get_settings()
+    ids = []
+    for trozo in (s.sigeus_recursos or "").split(","):
+        trozo = trozo.strip()
+        if trozo.isdigit():
+            ids.append(int(trozo))
+    return tuple(ids) or RECURSOS_NIJAR
+
+
+async def eventos_dia(dia: date) -> list[EventoRsu]:
+    """Eventos de recogida y servicio de un día local."""
+    return await _obtener_cliente().eventos_dia(dia, recursos_configurados())
+
+
+async def recogidas_dia(dia: date) -> dict[str, Any]:
+    """Resumen del día y contenedores vistos, listos para la vertical Residuos."""
+    eventos = await eventos_dia(dia)
+    contenedores: dict[str, ContenedorSigeus] = contenedores_desde_eventos(eventos)
+    return {
+        "dia": dia.isoformat(),
+        "resumen": resumen_recogidas(eventos),
+        "contenedores": list(contenedores.values()),
     }

@@ -69,26 +69,45 @@ Reproduce el flujo del propio panel (obtenido de su configuración pública
 | Comprobación | `GET Api/Session/checkAuthAsync` | usada por el verificador |
 | Perfil | `GET api/session/user/current` | usada por el verificador |
 | 401 | cualquiera | se descarta la sesión, se relogea y se reintenta una vez |
+| Recogidas | `POST api/rsu/events/GetListAsync` | filtro `{dateFrom, dateTo, incidenceGroups:[201,210,207], resourceIds:[…]}` (fechas en UTC: el día local 00:00–23:59:59) → lista de eventos |
 
 `ClienteSigeus.get(ruta)` y `.post(ruta, json_body)` permiten llamar a
 cualquier endpoint relativo del backend con la sesión gestionada. Los errores se
 elevan como `SigeusError` (o `SigeusRequiere2FAError`), nunca se inventan datos.
 
-## 4. Siguiente fase (con acceso): endpoints de negocio
+### Eventos de recogida (capturados del panel, pantalla RSU → Recogidas)
 
-Los módulos del panel (R.S.U., Limpieza vial, Comunes, Genéricos) se cargan tras
-el login, por lo que sus endpoints no se pueden mapear sin credenciales. Plan:
+Cada fila es un evento de un vehículo:
 
-1. Entrar en el panel con el usuario técnico y capturar las llamadas de red de
-   la pantalla «Resumen del estado del servicio» y de cada módulo (DevTools →
-   Network, filtro `api.sigeus.net`). Anotar ruta, método, cuerpo y respuesta.
-2. Añadir en `connectors/sigeus.py` un método por listado y una función de
-   parseo pura por entidad, con tests a partir de respuestas reales
-   anonimizadas (mismo patrón que `thingsboard.py` / `bettair.py`).
-3. Ampliar la vertical Residuos (`models/verticales.py`, migración `008`) con
+- **Grupo 201 «Recogida pesaje / RFID»**: un levantamiento de contenedor. Trae
+  el contenedor (`containerCode`/`tag` RFID de 16 caracteres, tipo, capacidad
+  en litros, zona `containerArea`, dirección), el punto de recogida con
+  coordenadas fijas, la fracción (`garbageId`: 1 envases, 2 papel, 3 vidrio,
+  4 resto, 11 orgánica), el peso (`weight`, kg; 0 si no se pesó), el llenado
+  estimado (`fillPercent`), la ruta (`data1`), la frecuencia (`data2`) y cómo
+  se asoció (`observationsCode`: 1 por TAG, 2 por GPS, 0 sin asociar).
+  `incidenceType` 99 = pesada negativa.
+- **Grupo 207 «Servicio»**: hitos de la jornada (203 inicio, 204 fin, 211/212
+  inicio/fin de comida) por vehículo.
+
+`ClienteSigeus.eventos_dia(fecha)` devuelve `EventoRsu`; `resumen_recogidas()`
+calcula los KPIs del día (levantamientos, contenedores distintos, kg y
+recogidas por fracción, zona y ruta, pesadas negativas, sin asociar, jornada
+de cada vehículo) y `contenedores_desde_eventos()` deduce el inventario de
+contenedores con su última posición. **`personalResources` (nombres del
+personal) se descarta en el parseo y nunca se guarda.** Los vehículos que se
+consultan son los del panel (`RECURSOS_NIJAR`), sustituibles con
+`SIGEUS_RECURSOS`. El verificador muestra el resumen del día anterior.
+
+## 4. Siguiente fase: volcado a la vertical Residuos
+
+1. Capturar (si hace falta) el listado de contenedores completo y el de
+   vehículos (`api/Rec/Equipment/GetListThinFilteredAsync/2/0/0`) con el mismo
+   método: DevTools → Network, sin copiar nunca las cabeceras (`Authorization`).
+2. Ampliar la vertical Residuos (`models/verticales.py`, migración `008`) con
    lo que siGEUS aporta y hoy no existe: recogidas y kg por fracción, lavados,
    papeleras, órdenes de trabajo y flota. `Contenedor` ya cubre contenedores.
-4. Sincronización periódica (worker o tarea programada) que vuelque los KPIs y
+3. Sincronización periódica (worker o tarea programada) que vuelque los KPIs y
    marque FD-116 como `operativa`.
 
 Datos visibles en el resumen del panel del cliente, a confirmar como alcance:

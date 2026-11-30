@@ -54,8 +54,8 @@ def parse_topic(topic: str) -> tuple[str, str]:
     return sensor_slug, measurement
 
 
-def _decode_payload(payload: bytes | str) -> dict[str, Any]:
-    if isinstance(payload, bytes):
+def _decode_payload(payload: bytes | bytearray | str) -> dict[str, Any]:
+    if isinstance(payload, bytes | bytearray):
         try:
             text = payload.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -92,7 +92,7 @@ def _normalizar_timestamp(value: Any) -> datetime:
     raise MessageParseError(f"Tipo de timestamp no soportado: {type(value).__name__}")
 
 
-def parse_message(topic: str, payload: bytes | str) -> ParsedMessage:
+def parse_message(topic: str, payload: bytes | bytearray | str) -> ParsedMessage:
     """Convierte (topic, payload) en una ``ObservacionIn`` validada.
 
     El payload aceptado puede tener dos formas:

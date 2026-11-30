@@ -7,11 +7,10 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nijar_dti.core.database import get_db
-from nijar_dti.core.security import decode_token
+from nijar_dti.core.security import JWTError, decode_token
 from nijar_dti.models.usuario import Usuario
 from nijar_dti.schemas.auth import CurrentUser
 
