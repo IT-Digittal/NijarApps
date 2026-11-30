@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from datetime import date, timedelta
 
 from nijar_dti.connectors.sigeus import SigeusError, SigeusRequiere2FAError
 from nijar_dti.services import sigeus_service as svc
@@ -59,11 +60,35 @@ async def _run() -> int:
     else:
         _linea(WARN, "checkAuthAsync no confirma la sesión", "revisar códigos de explotación")
 
+    ayer = date.today() - timedelta(days=1)
+    try:
+        datos = await svc.recogidas_dia(ayer)
+    except SigeusError as e:
+        _linea(FAIL, "No se pueden leer las recogidas", str(e))
+        print("\nResultado: FALLA · revisar los roles RSU del usuario técnico.\n")
+        return 1
+    r = datos["resumen"]
+    if r["recogidas"]:
+        _linea(
+            OK,
+            f"Recogidas del {ayer:%d/%m/%Y}",
+            f"{r['recogidas']} levantamientos · {r['contenedores_distintos']} contenedores · "
+            f"{r['kg_total']} kg · {len(r['vehiculos'])} vehículos",
+        )
+        fracciones = ", ".join(f"{k} {v}" for k, v in sorted(r["por_fraccion"].items()))
+        _linea(OK, "Por fracción", fracciones)
+        if r["sin_asociar"] or r["pesadas_negativas"]:
+            _linea(
+                WARN,
+                "Calidad del dato",
+                f"{r['sin_asociar']} sin contenedor asociado · "
+                f"{r['pesadas_negativas']} pesadas negativas",
+            )
+    else:
+        _linea(WARN, f"Sin recogidas el {ayer:%d/%m/%Y}", f"{r['eventos']} eventos de servicio")
+
     print()
-    print(
-        "Resultado: TODO OK. Acceso a siGEUS operativo; siguiente paso: capturar los "
-        "endpoints de RSU/limpieza del panel y volcarlos a la vertical Residuos.\n"
-    )
+    print("Resultado: TODO OK. Acceso a siGEUS operativo y recogidas legibles.\n")
     return 0
 
 

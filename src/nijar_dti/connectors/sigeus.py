@@ -22,10 +22,17 @@ credenciales:
   cabeceras ``customerCode`` / ``siteCode``, que el panel toma de las
   reclamaciones ``customercode`` / ``sitecode`` del propio JWT.
 
-Los endpoints de negocio (RSU, limpieza viaria, flotas) se cargan en el panel
-tras el login y se añaden aquí cuando se disponga de acceso; hasta entonces el
-cliente ofrece login con caché de sesión, renovación y ``get``/``post``
-genéricos, y las funciones de parseo puras (testeables sin red).
+Endpoints de negocio capturados del panel (pantalla RSU → Recogidas):
+
+- ``POST api/rsu/events/GetListAsync`` con un filtro ``{dateFrom, dateTo,
+  incidenceGroups, resourceIds, ...}`` → lista de eventos del día: una fila por
+  levantamiento de contenedor (grupo 201, «Recogida pesaje / RFID») y por hito
+  de servicio de cada vehículo (grupo 207: inicio/fin de servicio y comida).
+  Cada fila trae el contenedor (tag RFID, tipo, capacidad, zona, dirección),
+  el punto de recogida con coordenadas, la fracción, el peso y las rutas.
+
+Las filas incluyen el nombre del personal (``personalResources``): el parseo
+lo descarta y nunca se guarda ni se muestra.
 
 Credenciales en ``SIGEUS_USUARIO`` / ``SIGEUS_PASSWORD``; nunca se versionan.
 """
@@ -35,7 +42,12 @@ from __future__ import annotations
 import base64
 import json
 import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dtime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -45,6 +57,64 @@ RUTA_LOGOUT = "api/session/logout"
 RUTA_RENOVAR = "Api/Session/RenewToken"
 RUTA_COMPROBAR = "Api/Session/checkAuthAsync"
 RUTA_USUARIO_ACTUAL = "api/session/user/current"
+RUTA_EVENTOS_RSU = "api/rsu/events/GetListAsync"
+
+ZONA_HORARIA = ZoneInfo("Europe/Madrid")
+
+# Grupos de incidencia que pide el panel en la pantalla de recogidas.
+GRUPO_RECOGIDA = 201  # Recogida pesaje / RFID (un levantamiento de contenedor)
+GRUPO_SERVICIO = 207  # Hitos del servicio (inicio/fin de jornada y de comida)
+GRUPOS_EVENTOS_PANEL: tuple[int, ...] = (201, 210, 207)
+TIPO_PESADA_NEGATIVA = 99
+TIPOS_SERVICIO: dict[int, str] = {
+    203: "inicio_servicio",
+    204: "fin_servicio",
+    211: "inicio_comida",
+    212: "fin_comida",
+}
+
+# Vehículos (``resourceId``) de la explotación de Níjar que envía el panel.
+# No son secretos; se pueden sustituir con SIGEUS_RECURSOS.
+RECURSOS_NIJAR: tuple[int, ...] = (
+    59,
+    68,
+    12,
+    11,
+    13,
+    14,
+    4,
+    8,
+    2,
+    9,
+    3,
+    7,
+    10,
+    42,
+    37,
+    40,
+    39,
+    5,
+    6,
+    38,
+)
+
+# Fracciones: por ``garbageId`` del catálogo de tipos y, de respaldo, por nombre.
+FRACCION_POR_GARBAGE_ID: dict[int, str] = {
+    1: "envases",
+    2: "papel",
+    3: "vidrio",
+    4: "resto",
+    11: "organica",
+}
+FRACCION_POR_NOMBRE: dict[str, str] = {
+    "ENVASES": "envases",
+    "PAPEL": "papel",
+    "VIDRIO": "vidrio",
+    "RESTO": "resto",
+    "ORGANICA": "organica",
+    "ORGÁNICA": "organica",
+}
+ASOCIACION_POR_CODIGO: dict[int, str] = {1: "tag", 2: "gps"}
 
 # Margen de seguridad antes de la caducidad declarada en el JWT (``exp``).
 MARGEN_CADUCIDAD_SEGUNDOS = 60
@@ -181,6 +251,309 @@ def caducidad_token(token: str, ahora: float | None = None) -> float:
     if exp is None:
         return ahora + VIDA_POR_DEFECTO_SEGUNDOS
     return max(float(exp) - MARGEN_CADUCIDAD_SEGUNDOS, ahora)
+
+
+# ---------------------- Eventos de recogida (parseo puro) ----------------------
+
+
+def rango_dia(dia: date, zona: ZoneInfo = ZONA_HORARIA) -> tuple[datetime, datetime]:
+    """Inicio y fin (inclusive, al segundo) de un día local, en UTC, como el panel."""
+    inicio = datetime.combine(dia, dtime.min, tzinfo=zona).astimezone(UTC)
+    fin = datetime.combine(dia + timedelta(days=1), dtime.min, tzinfo=zona).astimezone(UTC)
+    return inicio, fin - timedelta(seconds=1)
+
+
+def _iso_utc(instante: datetime) -> str:
+    if instante.tzinfo is None:
+        instante = instante.replace(tzinfo=ZONA_HORARIA)
+    return instante.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def construir_filtro_eventos(
+    desde: datetime,
+    hasta: datetime,
+    resource_ids: list[int] | tuple[int, ...] = RECURSOS_NIJAR,
+    grupos: list[int] | tuple[int, ...] = GRUPOS_EVENTOS_PANEL,
+) -> dict[str, Any]:
+    """Cuerpo exacto que envía el panel a ``api/rsu/events/GetListAsync``."""
+    return {
+        "dateFrom": _iso_utc(desde),
+        "dateTo": _iso_utc(hasta),
+        "areaId": 0,
+        "colPointCode": 0,
+        "containerCode": "",
+        "containerTypeId": 0,
+        "data1Id": 0,
+        "data2Id": 0,
+        "data3Id": 0,
+        "garbageId": 0,
+        "incidenceGroups": list(grupos),
+        "isDoor2Door": None,
+        "resourceIds": list(resource_ids),
+    }
+
+
+def _texto(valor: Any) -> str:
+    return " ".join(str(valor).split()) if valor not in (None, "") else ""
+
+
+def _flotante(valor: Any) -> float | None:
+    try:
+        return float(valor)
+    except (TypeError, ValueError):
+        return None
+
+
+def _coordenada(valor: Any) -> float | None:
+    """siGEUS usa 0.0 como «sin posición»."""
+    v = _flotante(valor)
+    return None if v is None or v == 0.0 else v
+
+
+def _fecha_local(valor: Any) -> datetime | None:
+    """``fullDate`` viene en hora local sin zona (``2026-11-30T04:42:06``)."""
+    if not isinstance(valor, str) or not valor:
+        return None
+    try:
+        dt = datetime.fromisoformat(valor)
+    except ValueError:
+        return None
+    return dt.replace(tzinfo=ZONA_HORARIA) if dt.tzinfo is None else dt.astimezone(ZONA_HORARIA)
+
+
+def fraccion_de(garbage_id: Any, nombre: Any = "") -> str | None:
+    """Fracción normalizada (``resto``, ``papel``...) a partir del id o del nombre."""
+    gid = _entero(garbage_id)
+    if gid in FRACCION_POR_GARBAGE_ID:
+        return FRACCION_POR_GARBAGE_ID[gid]
+    clave = _texto(nombre).rstrip(".").upper()
+    return FRACCION_POR_NOMBRE.get(clave)
+
+
+def separar_vehiculo(recurso: Any) -> tuple[str, str]:
+    """``"2051 LSJ (IVECO  S WAY 360)"`` → ``("2051 LSJ", "IVECO S WAY 360")``."""
+    texto = _texto(recurso)
+    if "(" in texto and texto.endswith(")"):
+        matricula, _, modelo = texto.partition("(")
+        return matricula.strip(), modelo[:-1].strip()
+    return texto, ""
+
+
+def _rutas(valor: Any) -> list[str]:
+    return [r for r in (_texto(x) for x in str(valor or "").split(";")) if r]
+
+
+@dataclass(frozen=True)
+class EventoRsu:
+    """Evento de la pantalla de recogidas, sin datos personales."""
+
+    evento_id: int
+    fecha: datetime | None
+    grupo: int
+    tipo: int
+    tipo_descripcion: str
+    vehiculo_id: int | None
+    matricula: str
+    modelo_vehiculo: str
+    tipo_vehiculo: str
+    latitud: float | None
+    longitud: float | None
+    fraccion: str | None
+    peso_kg: float
+    llenado_pct: float
+    contenedor_id: int | None
+    contenedor_codigo: str
+    contenedor_tipo: str
+    contenedor_capacidad_l: int | None
+    punto_recogida_id: int | None
+    punto_latitud: float | None
+    punto_longitud: float | None
+    punto_tipo: str
+    zona: str
+    nucleo: str
+    direccion: str
+    municipio: str
+    ruta: str
+    frecuencia: str
+    rutas_planificadas: tuple[str, ...] = field(default_factory=tuple)
+    asociacion: str = "ninguna"
+
+    @property
+    def es_recogida(self) -> bool:
+        return self.grupo == GRUPO_RECOGIDA
+
+    @property
+    def pesada_negativa(self) -> bool:
+        return self.es_recogida and self.tipo == TIPO_PESADA_NEGATIVA
+
+    @property
+    def hito_servicio(self) -> str | None:
+        return TIPOS_SERVICIO.get(self.tipo) if self.grupo == GRUPO_SERVICIO else None
+
+
+def parsear_evento(fila: Any) -> EventoRsu | None:
+    """Convierte una fila de ``GetListAsync`` en ``EventoRsu``.
+
+    Descarta ``personalResources`` (nombres del personal). Devuelve ``None`` si
+    la fila no es un objeto o no trae ``eventId``.
+    """
+    if not isinstance(fila, dict):
+        return None
+    evento_id = _entero(fila.get("eventId"))
+    if evento_id is None:
+        return None
+    matricula, modelo = separar_vehiculo(fila.get("resource"))
+    contenedor_id = _entero(fila.get("containerId")) or None
+    codigo = _texto(fila.get("containerCode")) or (_texto(fila.get("tag")) if contenedor_id else "")
+    capacidad = _entero(fila.get("containerTypeCapacity")) or None
+    punto_id = _entero(fila.get("collectionPointId")) or None
+    peso = _flotante(fila.get("weight")) or 0.0
+    return EventoRsu(
+        evento_id=evento_id,
+        fecha=_fecha_local(fila.get("fullDate")),
+        grupo=_entero(fila.get("incidenceGroup")) or 0,
+        tipo=_entero(fila.get("incidenceType")) or 0,
+        tipo_descripcion=_texto(fila.get("incidenceTypeDescription"))
+        or _texto(fila.get("incidenceGroupDescription")),
+        vehiculo_id=_entero(fila.get("resourceId")),
+        matricula=matricula,
+        modelo_vehiculo=modelo,
+        tipo_vehiculo=_texto(fila.get("resourceType")),
+        latitud=_coordenada(fila.get("latitude")),
+        longitud=_coordenada(fila.get("longitude")),
+        fraccion=fraccion_de(fila.get("garbageId"), fila.get("garbage")),
+        peso_kg=max(peso, 0.0),
+        llenado_pct=max(_flotante(fila.get("fillPercent")) or 0.0, 0.0),
+        contenedor_id=contenedor_id,
+        contenedor_codigo=codigo,
+        contenedor_tipo=_texto(fila.get("containerType")),
+        contenedor_capacidad_l=capacidad,
+        punto_recogida_id=punto_id,
+        punto_latitud=_coordenada(fila.get("collectionPointLatitude")),
+        punto_longitud=_coordenada(fila.get("collectionPointLongitude")),
+        punto_tipo=_texto(fila.get("collectionPointType")),
+        zona=_texto(fila.get("containerArea")),
+        nucleo=_texto(fila.get("urbanAreaSig")),
+        direccion=_texto(fila.get("containerAddress")) or _texto(fila.get("address")),
+        municipio=_texto(fila.get("containerMunicipality")) or _texto(fila.get("municipality")),
+        ruta=_texto(fila.get("data1")),
+        frecuencia=_texto(fila.get("data2")),
+        rutas_planificadas=tuple(_rutas(fila.get("route"))),
+        asociacion=ASOCIACION_POR_CODIGO.get(_entero(fila.get("observationsCode")) or 0, "ninguna"),
+    )
+
+
+def parsear_eventos(datos: Any) -> list[EventoRsu]:
+    """Lista de eventos válidos ordenada por fecha (las filas sin fecha, al final)."""
+    filas = datos if isinstance(datos, list) else []
+    eventos = [e for e in (parsear_evento(f) for f in filas) if e is not None]
+    tope = datetime.max.replace(tzinfo=ZONA_HORARIA)
+    return sorted(eventos, key=lambda e: (e.fecha or tope, e.evento_id))
+
+
+def resumen_recogidas(eventos: list[EventoRsu]) -> dict[str, Any]:
+    """KPIs del día a partir de los eventos (equivale a la cabecera del panel)."""
+    recogidas = [e for e in eventos if e.es_recogida]
+    por_fraccion: Counter[str] = Counter(e.fraccion or "desconocida" for e in recogidas)
+    kg_por_fraccion: defaultdict[str, float] = defaultdict(float)
+    for e in recogidas:
+        kg_por_fraccion[e.fraccion or "desconocida"] += e.peso_kg
+    contenedores = {e.contenedor_codigo for e in recogidas if e.contenedor_codigo}
+
+    vehiculos: dict[int, dict[str, Any]] = {}
+    for e in eventos:
+        if e.vehiculo_id is None:
+            continue
+        v = vehiculos.setdefault(
+            e.vehiculo_id,
+            {
+                "vehiculo_id": e.vehiculo_id,
+                "matricula": e.matricula,
+                "tipo": e.tipo_vehiculo,
+                "recogidas": 0,
+                "kg": 0.0,
+                "inicio": None,
+                "fin": None,
+            },
+        )
+        if e.es_recogida:
+            v["recogidas"] += 1
+            v["kg"] += e.peso_kg
+        if e.fecha is not None:
+            if e.hito_servicio == "inicio_servicio" and v["inicio"] is None:
+                v["inicio"] = e.fecha
+            if e.hito_servicio == "fin_servicio":
+                v["fin"] = e.fecha
+
+    return {
+        "eventos": len(eventos),
+        "recogidas": len(recogidas),
+        "contenedores_distintos": len(contenedores),
+        "kg_total": round(sum(e.peso_kg for e in recogidas), 1),
+        "recogidas_pesadas": sum(1 for e in recogidas if e.peso_kg > 0),
+        "pesadas_negativas": sum(1 for e in recogidas if e.pesada_negativa),
+        "sin_asociar": sum(1 for e in recogidas if not e.contenedor_codigo),
+        "por_asociacion": dict(Counter(e.asociacion for e in recogidas)),
+        "por_fraccion": dict(por_fraccion),
+        "kg_por_fraccion": {k: round(v, 1) for k, v in kg_por_fraccion.items()},
+        "por_zona": dict(Counter(e.zona or "sin zona" for e in recogidas)),
+        "por_ruta": dict(Counter(e.ruta or "sin ruta" for e in recogidas)),
+        "vehiculos": sorted(vehiculos.values(), key=lambda v: -v["recogidas"]),
+    }
+
+
+@dataclass
+class ContenedorSigeus:
+    """Contenedor deducido de los eventos (con su última posición conocida)."""
+
+    codigo: str
+    contenedor_id: int | None
+    fraccion: str | None
+    tipo: str
+    capacidad_l: int | None
+    zona: str
+    direccion: str
+    latitud: float | None
+    longitud: float | None
+    ruta: str
+    ultima_recogida: datetime | None
+    ultimo_llenado_pct: float | None
+    recogidas: int = 0
+
+
+def contenedores_desde_eventos(eventos: list[EventoRsu]) -> dict[str, ContenedorSigeus]:
+    """Inventario de contenedores visto en los eventos, por código (tag RFID).
+
+    La posición es la del punto de recogida (fija) y, si falta, la del GPS del
+    vehículo al levantarlo. Gana siempre el evento más reciente.
+    """
+    resultado: dict[str, ContenedorSigeus] = {}
+    for e in eventos:
+        if not e.es_recogida or not e.contenedor_codigo:
+            continue
+        lat = e.punto_latitud if e.punto_latitud is not None else e.latitud
+        lon = e.punto_longitud if e.punto_longitud is not None else e.longitud
+        previo = resultado.get(e.contenedor_codigo)
+        recogidas = (previo.recogidas if previo else 0) + 1
+        if previo and previo.ultima_recogida and e.fecha and e.fecha < previo.ultima_recogida:
+            previo.recogidas = recogidas
+            continue
+        resultado[e.contenedor_codigo] = ContenedorSigeus(
+            codigo=e.contenedor_codigo,
+            contenedor_id=e.contenedor_id,
+            fraccion=e.fraccion,
+            tipo=e.contenedor_tipo,
+            capacidad_l=e.contenedor_capacidad_l,
+            zona=e.zona or e.nucleo,
+            direccion=e.direccion,
+            latitud=lat,
+            longitud=lon,
+            ruta=e.ruta,
+            ultima_recogida=e.fecha,
+            ultimo_llenado_pct=e.llenado_pct if e.peso_kg > 0 else None,
+            recogidas=recogidas,
+        )
+    return resultado
 
 
 # ------------------------------- Cliente REST -------------------------------
@@ -343,3 +716,22 @@ class ClienteSigeus:
     def claims_sesion(self) -> dict[str, Any]:
         """Reclamaciones del token en caché (``customercode``, ``sitecode``, ``exp``...)."""
         return decodificar_claims(self._token) if self._token else {}
+
+    # ---------------------------------------------------------------- negocio
+    async def eventos_rsu(
+        self,
+        desde: datetime,
+        hasta: datetime,
+        resource_ids: list[int] | tuple[int, ...] = RECURSOS_NIJAR,
+        grupos: list[int] | tuple[int, ...] = GRUPOS_EVENTOS_PANEL,
+    ) -> list[EventoRsu]:
+        """Eventos de recogida y servicio entre dos instantes (pantalla Recogidas)."""
+        filtro = construir_filtro_eventos(desde, hasta, resource_ids, grupos)
+        return parsear_eventos(await self.post(RUTA_EVENTOS_RSU, filtro))
+
+    async def eventos_dia(
+        self, dia: date, resource_ids: list[int] | tuple[int, ...] = RECURSOS_NIJAR
+    ) -> list[EventoRsu]:
+        """Eventos de un día local completo (00:00–23:59:59 hora de Madrid)."""
+        desde, hasta = rango_dia(dia)
+        return await self.eventos_rsu(desde, hasta, resource_ids)

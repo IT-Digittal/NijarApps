@@ -170,6 +170,9 @@ class Settings(BaseSettings):
     sigeus_customer_code: int = -1
     sigeus_site_code: int = -1
     sigeus_timeout_seconds: int = 12
+    # Vehículos (resourceId) cuyos eventos se piden, separados por comas. Vacío
+    # = los de la explotación de Níjar que usa el panel (RECURSOS_NIJAR).
+    sigeus_recursos: str = ""
 
     # --- Datadis (distribuidoras eléctricas) · vertical de Energía ---
     # Datos públicos agregados del municipio: se piden sin credenciales; si

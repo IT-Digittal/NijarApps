@@ -236,3 +236,237 @@ class TestCatalogoFuentes:
         assert "sigeus" in fd["sistema"].lower()
         assert "SIGEUS_USUARIO" in fd["credenciales_desc"]
         assert "verificar_sigeus" in fd["notas"]
+
+
+# ------------------- Eventos de recogida (api/rsu/events) -------------------
+# Filas reales de la pantalla «Recogidas» del panel, recortadas y anonimizadas
+# (``personalResources`` sustituido por «X»).
+from datetime import date, datetime  # noqa: E402
+
+from nijar_dti.connectors.sigeus import (  # noqa: E402
+    RECURSOS_NIJAR,
+    RUTA_EVENTOS_RSU,
+    ZONA_HORARIA,
+    construir_filtro_eventos,
+    contenedores_desde_eventos,
+    fraccion_de,
+    parsear_evento,
+    parsear_eventos,
+    rango_dia,
+    resumen_recogidas,
+    separar_vehiculo,
+)
+
+
+def _fila(**campos):
+    base = {
+        "eventId": 1,
+        "fullDate": "2026-11-30T05:00:00",
+        "incidenceGroup": 201,
+        "incidenceType": 0,
+        "incidenceGroupDescription": "Recogida pesaje / RFID",
+        "incidenceTypeDescription": "",
+        "resourceId": 14,
+        "resource": "2051 LSJ (IVECO  S WAY 360)",
+        "resourceType": "RECOLECTOR C/L",
+        "latitude": 36.9118835,
+        "longitude": -2.1686353333333335,
+        "garbageId": 4,
+        "garbage": "RESTO.",
+        "weight": 0.0,
+        "fillPercent": 0.0,
+        "containerId": 2658,
+        "containerCode": "004000000343AEB9",
+        "tag": "004000000343AEB9",
+        "containerType": "ROTOTANK C/LR 3000L.",
+        "containerTypeCapacity": 3000,
+        "collectionPointId": 628,
+        "collectionPointLatitude": 36.9119,
+        "collectionPointLongitude": -2.16859,
+        "collectionPointType": "Punto R",
+        "containerArea": "SAN ISIDRO",
+        "urbanAreaSig": "San Isidro de Níjar",
+        "containerAddress": "Calle del Estadio",
+        "containerMunicipality": "Níjar",
+        "data1": "RUTA C/LR2",
+        "data2": "",
+        "route": "RUTA RESTO2A S.ISIDRO.;RESTO FESTIVO INTERIOR;RUTA PORTER2 FESTIVOS",
+        "observationsCode": 2,
+        "personalResources": "X",
+    }
+    base.update(campos)
+    return base
+
+
+INICIO_SERVICIO = _fila(
+    eventId=10,
+    fullDate="2026-11-30T04:42:06",
+    incidenceGroup=207,
+    incidenceType=203,
+    incidenceTypeDescription="Inicio servicio",
+    garbageId=0,
+    garbage="",
+    containerId=0,
+    containerCode=None,
+    tag="14",
+    containerType="",
+    containerTypeCapacity=0,
+    collectionPointId=0,
+    collectionPointLatitude=0.0,
+    collectionPointLongitude=0.0,
+    containerArea="",
+    route="",
+)
+RECOGIDA_PESADA = _fila(
+    eventId=11,
+    fullDate="2026-11-30T04:50:51",
+    weight=60,
+    fillPercent=22,
+    containerId=2889,
+    containerCode="004000000343AED3",
+    containerType="CONTENUR C/LR 2400L.",
+    containerTypeCapacity=2400,
+)
+RECOGIDA_NEGATIVA = _fila(eventId=12, fullDate="2026-11-30T05:01:25", incidenceType=99)
+RECOGIDA_PAPEL = _fila(
+    eventId=13,
+    fullDate="2026-11-30T05:10:24",
+    resourceId=8,
+    resource="4209 FRT (SCANIA P270)",
+    garbageId=2,
+    garbage="PAPEL.",
+    containerId=2541,
+    containerCode="004000000343BCF2",
+    containerArea="POLIGONO S-OLALLA",
+    data1="RUTA CARTÓN ",
+    observationsCode=1,
+)
+SIN_ASOCIAR = _fila(
+    eventId=14,
+    fullDate="2026-11-30T05:29:28",
+    containerId=0,
+    containerCode=None,
+    tag="",
+    containerArea="",
+    data1="",
+    observationsCode=0,
+)
+FIN_SERVICIO = _fila(
+    eventId=15,
+    fullDate="2026-11-30T11:16:09",
+    incidenceGroup=207,
+    incidenceType=204,
+    incidenceTypeDescription="Fin servicio",
+    containerId=0,
+    containerCode=None,
+    tag="14",
+)
+REPETIDA_MAS_TARDE = _fila(eventId=16, fullDate="2026-11-30T09:00:00", weight=120, fillPercent=40)
+
+FILAS = [
+    FIN_SERVICIO,
+    RECOGIDA_PAPEL,
+    INICIO_SERVICIO,
+    RECOGIDA_PESADA,
+    RECOGIDA_NEGATIVA,
+    SIN_ASOCIAR,
+    REPETIDA_MAS_TARDE,
+]
+
+
+class TestEventosRsu:
+    def test_ruta_del_panel(self):
+        assert RUTA_EVENTOS_RSU == "api/rsu/events/GetListAsync"
+
+    def test_rango_dia_en_utc_como_el_panel(self):
+        desde, hasta = rango_dia(date(2026, 11, 30))
+        filtro = construir_filtro_eventos(desde, hasta)
+        assert filtro["dateFrom"] == "2026-11-29T23:00:00.000Z"
+        assert filtro["dateTo"] == "2026-11-30T22:59:59.000Z"
+        assert filtro["incidenceGroups"] == [201, 210, 207]
+        assert filtro["resourceIds"] == list(RECURSOS_NIJAR)
+        assert filtro["isDoor2Door"] is None and filtro["containerCode"] == ""
+
+    def test_rango_dia_en_verano(self):
+        desde, _ = rango_dia(date(2026, 7, 1))
+        assert construir_filtro_eventos(desde, desde)["dateFrom"] == "2026-06-30T22:00:00.000Z"
+
+    def test_fraccion_por_id_y_por_nombre(self):
+        assert fraccion_de(4) == "resto"
+        assert fraccion_de(11) == "organica"
+        assert fraccion_de(0, "PAPEL.") == "papel"
+        assert fraccion_de(0, "") is None
+
+    def test_separar_vehiculo(self):
+        assert separar_vehiculo("2051 LSJ (IVECO  S WAY 360)") == ("2051 LSJ", "IVECO S WAY 360")
+        assert separar_vehiculo("SIN MODELO") == ("SIN MODELO", "")
+
+    def test_parsear_recogida_descarta_personal(self):
+        e = parsear_evento(RECOGIDA_PESADA)
+        assert e is not None and e.es_recogida and not e.pesada_negativa
+        assert e.fecha == datetime(2026, 11, 30, 4, 50, 51, tzinfo=ZONA_HORARIA)
+        assert e.fraccion == "resto" and e.peso_kg == 60 and e.llenado_pct == 22
+        assert e.contenedor_codigo == "004000000343AED3" and e.contenedor_capacidad_l == 2400
+        assert e.punto_latitud == 36.9119 and e.asociacion == "gps"
+        assert e.matricula == "2051 LSJ" and e.ruta == "RUTA C/LR2"
+        assert e.rutas_planificadas[0] == "RUTA RESTO2A S.ISIDRO."
+        assert not hasattr(e, "personalResources")
+        assert "X" not in repr(e).split("rutas_planificadas")[0].replace("RUTA C/LR", "")
+
+    def test_parsear_hito_de_servicio(self):
+        e = parsear_evento(INICIO_SERVICIO)
+        assert e is not None and not e.es_recogida
+        assert e.hito_servicio == "inicio_servicio"
+        assert e.contenedor_id is None and e.contenedor_codigo == ""
+        assert e.punto_latitud is None and e.fraccion is None
+
+    def test_parsear_filas_invalidas(self):
+        assert parsear_evento("x") is None
+        assert parsear_evento({"weight": 1}) is None
+        assert parsear_eventos({"no": "lista"}) == []
+
+    def test_eventos_ordenados_por_fecha(self):
+        eventos = parsear_eventos(FILAS)
+        assert [e.evento_id for e in eventos] == [10, 11, 12, 13, 14, 16, 15]
+
+    def test_resumen_del_dia(self):
+        r = resumen_recogidas(parsear_eventos(FILAS))
+        assert r["eventos"] == 7 and r["recogidas"] == 5
+        assert r["contenedores_distintos"] == 3
+        assert r["kg_total"] == 180.0 and r["recogidas_pesadas"] == 2
+        assert r["pesadas_negativas"] == 1 and r["sin_asociar"] == 1
+        assert r["por_fraccion"] == {"resto": 4, "papel": 1}
+        assert r["por_asociacion"] == {"gps": 3, "tag": 1, "ninguna": 1}
+        assert r["por_zona"]["SAN ISIDRO"] == 3 and r["por_zona"]["sin zona"] == 1
+        principal = r["vehiculos"][0]
+        assert principal["matricula"] == "2051 LSJ" and principal["recogidas"] == 4
+        assert principal["inicio"].hour == 4 and principal["fin"].hour == 11
+
+    def test_inventario_de_contenedores_se_queda_con_lo_ultimo(self):
+        cont = contenedores_desde_eventos(parsear_eventos(FILAS))
+        assert set(cont) == {"004000000343AED3", "004000000343AEB9", "004000000343BCF2"}
+        c = cont["004000000343AEB9"]
+        assert c.recogidas == 2 and c.ultimo_llenado_pct == 40
+        assert c.ultima_recogida.hour == 9
+        assert (c.latitud, c.longitud) == (36.9119, -2.16859)
+        assert c.fraccion == "resto" and c.capacidad_l == 3000 and c.zona == "SAN ISIDRO"
+
+    def test_recursos_configurados(self):
+        from nijar_dti.services.sigeus_service import recursos_configurados
+
+        assert recursos_configurados(Settings(sigeus_recursos="")) == RECURSOS_NIJAR
+        assert recursos_configurados(Settings(sigeus_recursos="14, 8,x")) == (14, 8)
+
+    async def test_cliente_envia_el_filtro_del_panel(self, monkeypatch):
+        cliente = ClienteSigeus("u", "p")
+        enviado = {}
+
+        async def falso_post(ruta, cuerpo):
+            enviado["ruta"], enviado["cuerpo"] = ruta, cuerpo
+            return FILAS
+
+        monkeypatch.setattr(cliente, "post", falso_post)
+        eventos = await cliente.eventos_dia(date(2026, 11, 30), (14,))
+        assert enviado["ruta"] == RUTA_EVENTOS_RSU
+        assert enviado["cuerpo"]["resourceIds"] == [14]
+        assert len(eventos) == 7
