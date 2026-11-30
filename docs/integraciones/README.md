@@ -28,7 +28,7 @@ cómo **verificarla**. El catálogo completo de fuentes está en
 | **Social Listening** (X / Twitter) | 🟡 | `/api/v1/data/social` (worker) | [runbook](runbook-social-listening-meta.md) | (parte de social) |
 | **Analítica web** (Google Analytics 4) | 🟡 | Dashboard «Eficacia digital»; informe mensual | [runbook](runbook-ga4.md) | `python -m scripts.verificar_ga4` |
 | **Calidad del aire y meteo** (Bettair) | 🟡 | `/api/v1/gemelo/aire/resumen`, `/gemelo/aire/estaciones` | — | Requiere `BETTAIR_CLIENT_ID/SECRET` (los gestiona Bettair) |
-| **RSU y limpieza viaria** (siGEUS · Distromel) | 🟡 | `/api/v1/gemelo/estado` (`sigeus_configurado`); KPIs en `/verticales/residuos/*` al conectar | [runbook](runbook-sigeus-distromel.md) | `python -m scripts.verificar_sigeus` (requiere `SIGEUS_USUARIO/PASSWORD`) |
+| **RSU y limpieza viaria** (siGEUS · Distromel) | 🟡 | `/verticales/residuos/recogidas` (recogidas diarias) y contenedores reales en `/verticales/residuos/*` | [runbook](runbook-sigeus-distromel.md) | `python -m scripts.verificar_sigeus` (requiere `SIGEUS_USUARIO/PASSWORD`) |
 | **Inventario Municipal de Bienes** (DWG del Ayuntamiento) | ✅ | Capas `inventario_*` del gemelo (`/api/v1/geo/capas`) | [runbook](runbook-inventario-bienes.md) | `scripts/importar_inventario.sh inventario.zip --dry-run` |
 | **Ortofotos históricas** (IGN PNOA histórico + Junta de Andalucía REDIAM/IECA) | 🟢 IGN · 🟡 Junta | `/api/v1/gemelo/ortofotos-historicas` (selector «Ortofoto histórica» del Gemelo vivo 2D) | ver detalle abajo | `docker exec -i nijar-dti-api python - < scripts/verificar_ortofotos.py` |
 | **Consumo eléctrico** (Datadis) | 🟡 público · ⏳ privado | `/api/v1/verticales/energia/municipio`, `/energia/suministros/{cups}/curva`, `/energia/datadis/estado` | [runbook](runbook-datadis.md) | `python -m scripts.verificar_datadis` (datos públicos sin usuario; privada con `DATADIS_USUARIO/PASSWORD`) |
@@ -127,10 +127,12 @@ responden 503 y la meteo pública la cubre Open-Meteo.
 ### siGEUS · Distromel (RSU y limpieza viaria) · 🟡
 Plataforma de gestión de la contrata de residuos (contenedores, puntos de
 recogida, recogidas por fracción, lavados, papeleras, órdenes de trabajo y
-flota). Conector hecho: login contra `api.sigeus.net`, sesión con renovación
-y llamadas genéricas, siguiendo exactamente el flujo del panel. Falta el
-**usuario técnico de solo lectura (sin 2FA)** que nos facilita el cliente. Con
-él se capturan los endpoints de negocio y se vuelcan a la vertical Residuos.
+flota). Hecho: login contra `api.sigeus.net` siguiendo el flujo del panel,
+lectura de los eventos de recogida (`api/rsu/events/GetListAsync`) y volcado
+diario a la vertical Residuos (recogidas por día, contenedores reales,
+registros y panel de Dirección). Falta el **usuario técnico de solo lectura
+(sin 2FA)**; con él se activa solo. Pendiente de capturar: descargas en planta
+(toneladas reales).
 → [runbook-sigeus-distromel.md](runbook-sigeus-distromel.md)
 
 ---

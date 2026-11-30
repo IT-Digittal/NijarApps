@@ -144,6 +144,8 @@ def _semaforo_agua(o: AguaOverview) -> EstadoVertical:
 
 
 def _semaforo_residuos(o: ResiduosOverview) -> EstadoVertical:
+    if o.fuente == "sigeus":
+        return _semaforo_residuos_sigeus(o)
     estado = "ambar" if o.llenado_alto >= 20 else "verde"
     rec = (
         "Reforzar la recogida en las zonas con llenado recurrente > 80%."
@@ -156,6 +158,33 @@ def _semaforo_residuos(o: ResiduosOverview) -> EstadoVertical:
         icono="trash",
         estado=estado,
         indicador_clave=f"{o.llenado_alto} contenedores ≥ 80% · media {o.llenado_medio_pct:.0f}%",
+        riesgo=_riesgo(estado),
+        recomendacion=rec,
+    )
+
+
+def _semaforo_residuos_sigeus(o: ResiduosOverview) -> EstadoVertical:
+    """Con el inventario real de siGEUS no hay sensores: se vigila la recogida diaria."""
+    retraso = o.dias_sin_datos if o.dias_sin_datos is not None else 99
+    estado = "verde" if retraso <= 1 and o.levantamientos_ultimo_dia else "ambar"
+    if o.ultimo_dia is None:
+        indicador = f"{o.total} contenedores · sin recogidas sincronizadas"
+    else:
+        indicador = (
+            f"{o.contenedores_ultimo_dia} contenedores vaciados el "
+            f"{o.ultimo_dia:%d/%m} · {o.vehiculos_ultimo_dia} vehículos"
+        )
+    rec = (
+        "Revisar la sincronización con siGEUS: no hay recogidas recientes."
+        if estado != "verde"
+        else "Seguir la recogida diaria por zona y ruta."
+    )
+    return EstadoVertical(
+        clave="residuos",
+        nombre="Residuos",
+        icono="trash",
+        estado=estado,
+        indicador_clave=indicador,
         riesgo=_riesgo(estado),
         recomendacion=rec,
     )

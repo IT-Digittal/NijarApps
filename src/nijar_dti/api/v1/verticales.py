@@ -37,6 +37,7 @@ from nijar_dti.schemas.verticales import (
     LuminariasPage,
     MovilidadOverview,
     PuntoMovilidadOut,
+    RecogidaDiariaOut,
     RegistrosPage,
     RegistroVerticalOut,
     ResiduosOverview,
@@ -53,6 +54,8 @@ from nijar_dti.services import (
     energia_anexos_service,
     energia_municipal_service,
     registros_service,
+    residuos_sigeus_service,
+    sigeus_service,
 )
 from nijar_dti.services import verticales_service as svc
 
@@ -66,6 +69,7 @@ _ver_movilidad = require_permiso("ver_movilidad")
 _ver_seguridad = require_permiso("ver_seguridad")
 _ver_energia = require_permiso("ver_energia")
 _importar_energia = require_roles("administrador_tic", "analista_datos")
+_sincronizar_residuos = require_roles("administrador_tic", "analista_datos")
 
 
 # --------------------------------------------------------------- ALUMBRADO
@@ -169,6 +173,50 @@ async def residuos_contenedores(
     user: CurrentUser = Depends(_ver_residuos),
 ) -> ContenedoresPage:
     return await svc.residuos_contenedores(db, zona, fraccion, page, page_size)
+
+
+@router.get(
+    "/residuos/recogidas",
+    response_model=list[RecogidaDiariaOut],
+    summary="Recogidas diarias de residuos (siGEUS)",
+)
+async def residuos_recogidas(
+    desde: date | None = Query(None, description="Por defecto, hace 30 días"),
+    hasta: date | None = Query(None, description="Por defecto, hoy"),
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(_ver_residuos),
+) -> list[RecogidaDiariaOut]:
+    fin = hasta or datetime.now(UTC).date()
+    inicio = desde or fin - timedelta(days=30)
+    if inicio > fin:
+        raise HTTPException(status_code=422, detail="«desde» es posterior a «hasta»")
+    if (fin - inicio).days > 400:
+        raise HTTPException(status_code=422, detail="El intervalo máximo es de 400 días")
+    filas = await residuos_sigeus_service.listar_dias(db, inicio, fin)
+    return [RecogidaDiariaOut.model_validate(f) for f in filas]
+
+
+@router.post(
+    "/residuos/recogidas/sincronizar",
+    summary="Sincronizar ahora las recogidas de un día desde siGEUS",
+)
+async def residuos_sincronizar(
+    dia: date = Query(..., description="Día local (AAAA-MM-DD)"),
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(_sincronizar_residuos),
+) -> dict:
+    from nijar_dti.connectors.sigeus import SigeusError
+
+    if not sigeus_service.sigeus_configurado():
+        raise HTTPException(status_code=503, detail="siGEUS no está configurado")
+    if dia >= datetime.now(UTC).date() + timedelta(days=1):
+        raise HTTPException(status_code=422, detail="No se puede sincronizar un día futuro")
+    try:
+        resultado = await residuos_sigeus_service.sincronizar_dia(db, dia)
+    except SigeusError as exc:
+        raise HTTPException(status_code=502, detail=f"siGEUS: {exc}") from exc
+    await db.commit()
+    return resultado
 
 
 # --------------------------------------------------------------- MOVILIDAD
