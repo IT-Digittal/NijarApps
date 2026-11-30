@@ -173,6 +173,9 @@ class Settings(BaseSettings):
     # Vehículos (resourceId) cuyos eventos se piden, separados por comas. Vacío
     # = los de la explotación de Níjar que usa el panel (RECURSOS_NIJAR).
     sigeus_recursos: str = ""
+    # Hora (Madrid) a la que se guardan las recogidas del día anterior en la
+    # vertical Residuos; -1 desactiva el bucle. Sin credenciales no hace nada.
+    sigeus_hora_sincronizacion: int = 7
 
     # --- Datadis (distribuidoras eléctricas) · vertical de Energía ---
     # Datos públicos agregados del municipio: se piden sin credenciales; si

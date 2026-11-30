@@ -145,6 +145,30 @@ class ResiduosOverview(BaseModel):
     llenado_medio_pct: float
     rutas: int
     por_fraccion: dict[str, int]
+    # Inventario y recogidas reales de siGEUS (None/0 con los datos de demostración)
+    fuente: str | None = None
+    ultimo_dia: date | None = None
+    levantamientos_ultimo_dia: int = 0
+    contenedores_ultimo_dia: int = 0
+    kg_pesados_ultimo_dia: float = 0.0
+    vehiculos_ultimo_dia: int = 0
+    dias_sin_datos: int | None = None
+
+
+class RecogidaDiariaOut(BaseModel):
+    """Resumen de las recogidas de un día (siGEUS), sin datos personales."""
+
+    model_config = ConfigDict(from_attributes=True)
+    fecha: date
+    recogidas: int
+    contenedores: int
+    kg_total: float
+    recogidas_pesadas: int
+    pesadas_negativas: int
+    sin_asociar: int
+    vehiculos: int
+    detalle: dict | None = None
+    origen: str
 
 
 # ----------------------------------------------------------------- MOVILIDAD

@@ -8,6 +8,8 @@ listados (con paginación en los de alta cardinalidad).
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,6 +19,7 @@ from nijar_dti.models.verticales import (
     CamaraCCTV,
     Contenedor,
     PuntoMovilidad,
+    RecogidaDiariaResiduos,
     SectorAgua,
     SuministroEnergia,
 )
@@ -177,6 +180,20 @@ async def residuos_overview(db: AsyncSession) -> ResiduosOverview:
     alto = sum(1 for v in llenos if v >= 80)
     por_frac = Counter(c.fraccion for c in cont)
     rutas = len({c.ruta for c in cont if c.ruta})
+    fuente = next(
+        (
+            str(c.metadatos["fuente"])
+            for c in cont
+            if isinstance(c.metadatos, dict) and c.metadatos.get("fuente")
+        ),
+        None,
+    )
+    ultimo = (
+        await db.execute(
+            select(RecogidaDiariaResiduos).order_by(RecogidaDiariaResiduos.fecha.desc()).limit(1)
+        )
+    ).scalar_one_or_none()
+    hoy = datetime.now(ZoneInfo("Europe/Madrid")).date()
     return ResiduosOverview(
         total=total,
         con_sensor=con_sensor,
@@ -185,6 +202,13 @@ async def residuos_overview(db: AsyncSession) -> ResiduosOverview:
         llenado_medio_pct=round(sum(llenos) / len(llenos), 1) if llenos else 0.0,
         rutas=rutas,
         por_fraccion=dict(por_frac),
+        fuente=fuente,
+        ultimo_dia=ultimo.fecha if ultimo else None,
+        levantamientos_ultimo_dia=ultimo.recogidas if ultimo else 0,
+        contenedores_ultimo_dia=ultimo.contenedores if ultimo else 0,
+        kg_pesados_ultimo_dia=float(ultimo.kg_total) if ultimo else 0.0,
+        vehiculos_ultimo_dia=ultimo.vehiculos if ultimo else 0,
+        dias_sin_datos=max((hoy - ultimo.fecha).days - 1, 0) if ultimo else None,
     )
 
 

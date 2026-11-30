@@ -766,6 +766,8 @@ async def backfill_coordenadas_verticales(db: AsyncSession) -> None:
     for ct in (
         (await db.execute(select(Contenedor).where(Contenedor.latitud.is_(None)))).scalars().all()
     ):
+        if _es_real(ct.metadatos):
+            continue  # contenedor real de siGEUS: su posición no se inventa
         if ct.zona_id in zonas:
             zlat, zlon = zonas[ct.zona_id]
             dx, dy = dispersion(ct.codigo)
@@ -787,6 +789,8 @@ async def backfill_coordenadas_verticales(db: AsyncSession) -> None:
         .all(),
     ]
     for fila in filas_mar:
+        if _es_real(fila.metadatos):
+            continue  # activos reales (siGEUS, WeLight): su posición es la del inventario
         umbral = UMBRAL_LON_MAR.get(fila.zona_id)
         if umbral is None or fila.longitud is None or float(fila.longitud) <= umbral:
             continue
@@ -801,6 +805,11 @@ async def backfill_coordenadas_verticales(db: AsyncSession) -> None:
             actualizados,
             reposicionados,
         )
+
+
+def _es_real(metadatos: object) -> bool:
+    """True si el activo viene de una fuente real (lleva ``metadatos.fuente``)."""
+    return isinstance(metadatos, dict) and bool(metadatos.get("fuente"))
 
 
 async def seed_empresas_publicidad(db: AsyncSession) -> None:

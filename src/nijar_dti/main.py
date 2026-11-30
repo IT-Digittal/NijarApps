@@ -80,6 +80,13 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from nijar_dti.services.metricas_historicas_service import captura_mensual_loop
 
         tareas.append(asyncio.create_task(captura_mensual_loop(settings.captura_metricas_hora)))
+    # Recogidas de residuos del día anterior desde siGEUS (vertical Residuos)
+    if settings.sigeus_hora_sincronizacion >= 0:
+        from nijar_dti.services.residuos_sigeus_service import sincronizacion_diaria_loop
+
+        tareas.append(
+            asyncio.create_task(sincronizacion_diaria_loop(settings.sigeus_hora_sincronizacion))
+        )
     # Registros de las verticales: cambios de estado de los activos (cámaras, contenedores…)
     if settings.registros_deteccion_minutos > 0:
         from nijar_dti.services.registros_service import deteccion_loop

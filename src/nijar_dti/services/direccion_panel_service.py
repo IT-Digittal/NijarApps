@@ -44,6 +44,7 @@ from nijar_dti.models.verticales import (
     CamaraCCTV,
     Contenedor,
     PuntoMovilidad,
+    RecogidaDiariaResiduos,
     SectorAgua,
     SuministroEnergia,
 )
@@ -602,7 +603,11 @@ async def panel_resumen(db: AsyncSession) -> PanelDireccion:
             else f"{agua.fugas_detectadas}",
             "pérdidas de red/mes" if perdidas else "fugas activas",
         ),
-        "residuos": (f"{fmt_num(res.llenado_alto)}", "contenedores ≥ 80 %"),
+        "residuos": (
+            (f"{fmt_num(res.contenedores_ultimo_dia)}", "contenedores vaciados ayer")
+            if res.fuente == "sigeus"
+            else (f"{fmt_num(res.llenado_alto)}", "contenedores ≥ 80 %")
+        ),
         "movilidad": (f"{fmt_num(mov.ocupacion_parking_pct)} %", "ocupación de parkings"),
         "seguridad": (f"{fmt_num(seg.pct_online)} %", "cámaras online"),
         "energia": (
@@ -1892,10 +1897,301 @@ async def panel_agua(db: AsyncSession) -> PanelDireccion:
 
 
 # ==================================================================== RESIDUOS
+_NOMBRES_FRACCION = {
+    "resto": "Resto",
+    "envases": "Envases",
+    "papel": "Papel y cartón",
+    "vidrio": "Vidrio",
+    "organica": "Orgánica",
+    "desconocida": "Sin fracción",
+}
+_COLOR_FRACCION = {
+    "resto": "#8A97B1",
+    "envases": "gold",
+    "papel": "blue",
+    "vidrio": "ok",
+    "organica": "brown",
+}
+
+
+def componer_panel_residuos_sigeus(
+    o: Any,
+    sem: Any,
+    dias: Sequence[Any],
+    cont: Sequence[Any],
+    zonas: dict[str, Any],
+    ton: Sequence[tuple[str, float]],
+) -> PanelDireccion:
+    """Panel de Residuos con el inventario y las recogidas reales de siGEUS.
+
+    ``dias`` son filas de ``residuos_recogidas_diarias`` (orden ascendente),
+    ``cont`` los contenedores reales. Las toneladas mensuales siguen siendo el
+    histórico de la plataforma: las pesadas de siGEUS en ruta son parciales y
+    no se suman como total recogido.
+    """
+    ultimo = dias[-1] if dias else None
+    semana = list(dias[-7:])
+    por_fr: Counter[str] = Counter()
+    por_zona: Counter[str] = Counter()
+    for d in semana:
+        det = d.detalle or {}
+        por_fr.update({k: int(v) for k, v in (det.get("por_fraccion") or {}).items()})
+        por_zona.update({k: int(v) for k, v in (det.get("por_zona") or {}).items()})
+    vehiculos = ((ultimo.detalle or {}).get("vehiculos") or []) if ultimo else []
+    fecha_txt = f"{ultimo.fecha:%d/%m/%Y}" if ultimo else "—"
+    pct_vaciados = (
+        min(100.0, round(100 * ultimo.contenedores / len(cont), 1)) if ultimo and cont else 0.0
+    )
+
+    # Mapa: contenedores reales agrupados por zona (centroide de sus posiciones)
+    grupos: dict[str, list[Any]] = defaultdict(list)
+    for c in cont:
+        if c.latitud is not None and c.longitud is not None:
+            grupos[c.zona_id].append(c)
+    puntos = []
+    for zid, cs in sorted(grupos.items(), key=lambda kv: -len(kv[1])):
+        nombre = (
+            zonas[zid].nombre
+            if zid in zonas
+            else ((cs[0].metadatos or {}).get("zona_nombre") or zid)
+        )
+        puntos.append(
+            {
+                "nombre": nombre,
+                "lat": round(statistics.fmean(float(c.latitud) for c in cs), 6),
+                "lon": round(statistics.fmean(float(c.longitud) for c in cs), 6),
+                "estado": "verde",
+                "texto": f"{len(cs)} contenedores",
+            }
+        )
+
+    etq_t, series_t = serie_con_prevision(ton, 24, 3)
+    bloques = [
+        BloquePanel(
+            tipo="linea",
+            titulo="Contenedores vaciados cada día",
+            subtitulo="Últimos 30 días · levantamientos registrados por los camiones",
+            origen="real",
+            ancho=8,
+            alto=290,
+            etiquetas=[f"{d.fecha:%d/%m}" for d in dias],
+            series=[
+                SerieGrafico(
+                    nombre="Levantamientos",
+                    valores=[float(d.recogidas) for d in dias],
+                    color="teal",
+                    relleno=True,
+                ),
+                SerieGrafico(
+                    nombre="Contenedores distintos",
+                    valores=[float(d.contenedores) for d in dias],
+                    color="navy",
+                ),
+            ],
+            pie="Fuente: siGEUS (Distromel) · lectura RFID/GPS de cada levantamiento",
+        )
+        if dias
+        else pendiente(
+            "Contenedores vaciados cada día",
+            "Aún no hay recogidas sincronizadas desde siGEUS.",
+            8,
+        ),
+        BloquePanel(
+            tipo="ranking",
+            titulo="Recogidas por fracción",
+            subtitulo="Últimos 7 días",
+            origen="real",
+            ancho=4,
+            items=[
+                {
+                    "nombre": _NOMBRES_FRACCION.get(f, f),
+                    "valor": n,
+                    "texto": fmt_num(n),
+                    "color": _COLOR_FRACCION.get(f, "navy"),
+                }
+                for f, n in por_fr.most_common()
+            ],
+        )
+        if por_fr
+        else pendiente("Recogidas por fracción", "Sin recogidas en los últimos 7 días.", 4),
+        BloquePanel(
+            tipo="ranking",
+            titulo="Recogidas por zona",
+            subtitulo="Últimos 7 días · levantamientos",
+            origen="real",
+            ancho=5,
+            items=[
+                {"nombre": z.title(), "valor": n, "texto": fmt_num(n), "color": "teal"}
+                for z, n in por_zona.most_common(10)
+            ],
+        )
+        if por_zona
+        else pendiente("Recogidas por zona", "Sin recogidas en los últimos 7 días.", 5),
+        BloquePanel(
+            tipo="ranking",
+            titulo=f"Vehículos en servicio · {fecha_txt}",
+            subtitulo="Levantamientos por camión",
+            origen="real",
+            ancho=7,
+            items=[
+                {
+                    "nombre": f"{v['matricula']} · {v['tipo']}".strip(" ·"),
+                    "valor": int(v["recogidas"]),
+                    "texto": fmt_num(v["recogidas"]),
+                    "color": "navy",
+                }
+                for v in vehiculos
+                if v.get("recogidas")
+            ],
+        )
+        if any(v.get("recogidas") for v in vehiculos)
+        else pendiente("Vehículos en servicio", "Sin levantamientos el último día.", 7),
+        BloquePanel(
+            tipo="mapa",
+            titulo="Contenedores del inventario por zona",
+            subtitulo="Posición del punto de recogida en siGEUS",
+            origen="real",
+            ancho=6,
+            items=puntos,
+        ),
+        BloquePanel(
+            tipo="linea",
+            titulo="Toneladas recogidas al mes y previsión",
+            subtitulo="Histórico de la plataforma · el total real llegará con las descargas en planta",
+            origen=origen_serie(ton),
+            ancho=6,
+            alto=260,
+            etiquetas=etq_t,
+            series=series_t,
+            unidad="t",
+            pie=con_nota("Las pesadas en ruta de siGEUS son parciales y no se suman aquí", ton),
+        ),
+        bloque_recs("Residuos"),
+        bloque_fuentes(
+            [
+                ("siGEUS: contenedores y recogidas diarias", "real"),
+                ("Histórico mensual de toneladas", origen_serie(ton)),
+                ("siGEUS: descargas en planta (toneladas reales)", "integrar"),
+                ("Sensores de llenado", "integrar"),
+                ("siGEUS: lavados, órdenes de trabajo y flota", "integrar"),
+            ]
+        ),
+        bloque_preguntas(
+            [
+                "¿Cuántos contenedores se vaciaron ayer?",
+                "¿Qué zonas concentran más recogidas?",
+                "¿Cuántos camiones trabajaron?",
+            ]
+        ),
+    ]
+    calidad = (ultimo.pesadas_negativas + ultimo.sin_asociar) if ultimo else 0
+    serie_lev = [float(d.recogidas) for d in dias]
+    return PanelDireccion(
+        modulo="residuos",
+        titulo="Residuos · Resumen de Dirección",
+        intro="Contenedores vaciados, zonas y camiones de la recogida, con los datos reales de siGEUS.",
+        hero=_hero(
+            "residuos",
+            sem,
+            (
+                f"El {fecha_txt} se vaciaron {fmt_num(ultimo.contenedores)} contenedores "
+                f"con {fmt_num(ultimo.vehiculos)} camiones"
+                if ultimo
+                else "Inventario real de siGEUS cargado; falta la primera recogida diaria"
+            ),
+            f"{fmt_num(len(cont))} contenedores en el inventario real. "
+            "El llenado en tiempo real llegará con sensores.",
+            [
+                (fmt_num(ultimo.recogidas) if ultimo else "—", "Levantamientos"),
+                (fmt_num(len(cont)), "Contenedores"),
+                (fmt_num(ultimo.vehiculos) if ultimo else "—", "Camiones"),
+                (str(o.rutas), "Rutas"),
+            ],
+            AnilloHero(
+                valor=f"{fmt_num(pct_vaciados)} %",
+                etiqueta="del inventario vaciado",
+                pct=pct_vaciados,
+                color="green",
+            ),
+        ),
+        kpis=[
+            kpi(
+                "Contenedores vaciados",
+                fmt_num(ultimo.contenedores) if ultimo else "—",
+                detalle=f"el {fecha_txt}",
+                icono="trash",
+                serie=[float(d.contenedores) for d in dias],
+            ),
+            kpi(
+                "Levantamientos",
+                fmt_num(ultimo.recogidas) if ultimo else "—",
+                detalle="lecturas RFID/GPS del día",
+                icono="chart",
+                color="teal",
+                serie=serie_lev,
+            ),
+            kpi(
+                "Contenedores en inventario",
+                fmt_num(len(cont)),
+                detalle="se completa con cada recogida",
+                icono="recycle",
+                color="ok",
+            ),
+            kpi(
+                "Camiones en servicio",
+                fmt_num(ultimo.vehiculos) if ultimo else "—",
+                detalle=f"el {fecha_txt}",
+                icono="route",
+                color="sky",
+            ),
+            kpi(
+                "Lecturas a revisar",
+                fmt_num(calidad),
+                detalle="pesadas negativas o sin contenedor",
+                icono="alert",
+                color="gold",
+                color_valor="coral" if calidad else None,
+            ),
+            kpi(
+                "Toneladas del mes",
+                fmt_num(ton[-1][1]) if ton else "—",
+                unidad="t",
+                var=_yoy(ton),
+                origen=origen_serie(ton),
+                bajar_bueno=True,
+                detalle="histórico de la plataforma",
+                icono="trash",
+                serie=[v for _, v in ton],
+            ),
+        ],
+        bloques=bloques,
+        generado_en=datetime.now(UTC),
+    )
+
+
 async def panel_residuos(db: AsyncSession) -> PanelDireccion:
     k = await direccion_service._kpis(db)
     o = k["residuos"]
     sem = direccion_service._semaforo_residuos(o)
+    if o.fuente == "sigeus":
+        hasta = datetime.now(_MADRID).date()
+        dias = list(
+            (
+                await db.execute(
+                    select(RecogidaDiariaResiduos)
+                    .where(RecogidaDiariaResiduos.fecha >= hasta - timedelta(days=30))
+                    .order_by(RecogidaDiariaResiduos.fecha)
+                )
+            ).scalars()
+        )
+        cont = [
+            c
+            for c in await _todas(db, Contenedor)
+            if isinstance(c.metadatos, dict) and c.metadatos.get("fuente") == "sigeus"
+        ]
+        return componer_panel_residuos_sigeus(
+            o, sem, dias, cont, await _zonas(db), await _historico(db, "residuos", "toneladas")
+        )
     cont = await _todas(db, Contenedor)
     zonas = await _zonas(db)
     ton = await _historico(db, "residuos", "toneladas")
@@ -3142,6 +3438,7 @@ async def estado_datos(db: AsyncSession) -> EstadoDatos:
     from nijar_dti.models.fuente_dato import FuenteDato
     from nijar_dti.services.datadis_service import hay_suministros_reales
     from nijar_dti.services.inventario_alumbrado_service import fuente_inventario
+    from nijar_dti.services.residuos_sigeus_service import fuente_contenedores
 
     filas = (
         await db.execute(
@@ -3159,6 +3456,9 @@ async def estado_datos(db: AsyncSession) -> EstadoDatos:
     # tiene (telegestión) el propio panel lo muestra como pendiente de integrar.
     if await fuente_inventario(db) == "welight":
         demo["alumbrado"] = False
+    # Residuos es real con los contenedores y recogidas de siGEUS sincronizados.
+    if await fuente_contenedores(db) == "sigeus":
+        demo["residuos"] = False
 
     con_dato_real = set(
         (

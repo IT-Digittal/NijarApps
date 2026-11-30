@@ -6,10 +6,11 @@ Cada vertical reutiliza el mismo modelo troncal de la plataforma DTI
 definen los activos mínimos de cada vertical que alimentan sus KPIs.
 """
 
+from datetime import date
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Index, Numeric, String
+from sqlalchemy import JSON, Date, Index, Numeric, String
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -74,8 +75,36 @@ class Contenedor(Base, TimestampMixin):
     estado: Mapped[EstadoVertical] = mapped_column(String(30), default=EstadoVertical.OPERATIVO)
     latitud: Mapped[float | None] = mapped_column(Numeric(9, 6), default=None)
     longitud: Mapped[float | None] = mapped_column(Numeric(9, 6), default=None)
+    # Contenedores reales de siGEUS: {"fuente": "sigeus", tipo, capacidad_l,
+    # direccion, zona_nombre, ultima_recogida, ...}. None en los de demostración.
+    metadatos: Mapped[dict | None] = mapped_column(JSON, default=None)
 
     __table_args__ = (Index("ix_contenedores_zona_fraccion", "zona_id", "fraccion"),)
+
+
+class RecogidaDiariaResiduos(Base, TimestampMixin):
+    """Resumen de las recogidas de un día (siGEUS · pantalla Recogidas).
+
+    Sin datos personales: solo agregados y, por vehículo, matrícula y totales.
+    """
+
+    __tablename__ = "residuos_recogidas_diarias"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default_factory=uuid4, init=False
+    )
+    fecha: Mapped[date] = mapped_column(Date, unique=True, index=True)
+    recogidas: Mapped[int] = mapped_column(default=0)
+    contenedores: Mapped[int] = mapped_column(default=0)
+    kg_total: Mapped[float] = mapped_column(Numeric(12, 1), default=0)
+    recogidas_pesadas: Mapped[int] = mapped_column(default=0)
+    pesadas_negativas: Mapped[int] = mapped_column(default=0)
+    sin_asociar: Mapped[int] = mapped_column(default=0)
+    vehiculos: Mapped[int] = mapped_column(default=0)
+    # Desgloses: por_fraccion, kg_por_fraccion, por_zona, por_ruta,
+    # por_asociacion y vehiculos (matrícula, tipo, recogidas, kg, inicio, fin).
+    detalle: Mapped[dict | None] = mapped_column(JSON, default=None)
+    origen: Mapped[str] = mapped_column(String(20), default="sigeus")
 
 
 # ---------------------------------------------------------------- MOVILIDAD

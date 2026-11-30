@@ -99,16 +99,47 @@ personal) se descarta en el parseo y nunca se guarda.** Los vehículos que se
 consultan son los del panel (`RECURSOS_NIJAR`), sustituibles con
 `SIGEUS_RECURSOS`. El verificador muestra el resumen del día anterior.
 
-## 4. Siguiente fase: volcado a la vertical Residuos
+## 4. Volcado a la vertical Residuos
 
-1. Capturar (si hace falta) el listado de contenedores completo y el de
-   vehículos (`api/Rec/Equipment/GetListThinFilteredAsync/2/0/0`) con el mismo
-   método: DevTools → Network, sin copiar nunca las cabeceras (`Authorization`).
-2. Ampliar la vertical Residuos (`models/verticales.py`, migración `008`) con
-   lo que siGEUS aporta y hoy no existe: recogidas y kg por fracción, lavados,
-   papeleras, órdenes de trabajo y flota. `Contenedor` ya cubre contenedores.
-3. Sincronización periódica (worker o tarea programada) que vuelque los KPIs y
-   marque FD-116 como `operativa`.
+`services/residuos_sigeus_service.py` (migración `021`) guarda cada día las
+recogidas del día anterior:
+
+- **`residuos_recogidas_diarias`**: una fila por día con levantamientos,
+  contenedores distintos, kg de las pesadas en ruta, pesadas negativas,
+  levantamientos sin contenedor y desgloses por fracción, zona, ruta y vehículo
+  (solo matrícula y totales).
+- **`residuos_contenedores`**: los contenedores reales (código = tag RFID) con
+  zona, fracción, ruta y posición del punto de recogida; tipo, capacidad,
+  dirección y última recogida en `metadatos` (`fuente = "sigeus"`). La primera
+  vez se retiran los 684 de demostración (`RSU-xxxx`); el inventario se
+  completa a medida que se recoge cada contenedor. Sincronizar un día antiguo
+  no pisa datos más recientes y repetir un día no duplica nada.
+- **Registros** de la vertical (resumen del día y aviso de calidad del dato) y
+  FD-116 pasa a `operativa` con la primera lectura.
+
+Con contenedores reales, el panel de Dirección de Residuos cambia a la vista
+siGEUS (contenedores vaciados por día, fracción, zona, camiones e inventario
+en el mapa) y deja de marcarse como demostración.
+
+| Qué | Cómo |
+|---|---|
+| Automático | bucle diario en la API a las `SIGEUS_HORA_SINCRONIZACION` (7:07 Madrid; `-1` lo desactiva) |
+| Manual | `python -m nijar_dti.workers.sincronizar_sigeus [--dia AAAA-MM-DD \| --desde AAAA-MM-DD] [--dry-run]` |
+| API | `GET /api/v1/verticales/residuos/recogidas?desde&hasta` · `POST /verticales/residuos/recogidas/sincronizar?dia=` (administrador TIC / analista) |
+
+**Toneladas:** las pesadas en ruta de siGEUS son parciales (la mayoría de los
+levantamientos pesan 0), así que **no** se suman como toneladas recogidas. El
+total mensual real saldrá de las **descargas en planta/vertedero**: falta
+capturar ese endpoint.
+
+### Pendiente de capturar en el panel
+
+1. Descargas en planta/vertedero (toneladas reales por fracción).
+2. Listado completo de contenedores (para tener el inventario el primer día).
+3. Lavados, papeleras, órdenes de trabajo y flota, si entran en el alcance.
+
+Método: DevTools → Network, filtro `api.sigeus.net`; copiar solo General,
+Payload y Response, **nunca** las cabeceras (`Authorization`).
 
 Datos visibles en el resumen del panel del cliente, a confirmar como alcance:
 contenedores activos/inactivos por tipo y fracción, puntos de recogida,
