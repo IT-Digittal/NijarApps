@@ -9,12 +9,16 @@ Implementa los requisitos del ENS Nivel Medio (RD 311/2022):
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from jose import JWTError, jwt
+import jwt
 from passlib.context import CryptContext
 
 from nijar_dti.config import get_settings
 
 settings = get_settings()
+
+# Error de token inválido o caducado (PyJWT). Alias con el nombre que usaba
+# python-jose, sustituida por tener avisos de seguridad sin versión corregida.
+JWTError = jwt.PyJWTError
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=12)
 
@@ -88,5 +92,5 @@ def decode_token(token: str) -> dict[str, Any]:
     """
     try:
         return jwt.decode(token, settings.secret_key, algorithms=[settings.jwt_algorithm])
-    except JWTError as exc:
-        raise JWTError(f"Token inválido o expirado: {exc}") from exc
+    except jwt.PyJWTError as exc:
+        raise jwt.InvalidTokenError(f"Token inválido o expirado: {exc}") from exc
