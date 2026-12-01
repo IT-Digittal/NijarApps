@@ -1963,7 +1963,8 @@ def componer_panel_residuos_sigeus(
     for c in cont:
         if c.latitud is not None and c.longitud is not None:
             grupos[c.zona_id].append(c)
-    puntos = []
+    puntos: list[dict[str, Any]] = []
+    zona_de_punto: list[str] = []
     for zid, cs in sorted(grupos.items(), key=lambda kv: -len(kv[1])):
         nombre = (
             zonas[zid].nombre
@@ -1979,6 +1980,7 @@ def componer_panel_residuos_sigeus(
                 "texto": f"{len(cs)} {'contenedor' if len(cs) == 1 else 'contenedores'}",
             }
         )
+        zona_de_punto.append(zid)
 
     inventario_fr = Counter(
         "desconocida" if (c.metadatos or {}).get("fraccion_desconocida") else str(c.fraccion)
@@ -2001,6 +2003,7 @@ def componer_panel_residuos_sigeus(
     referencia = ultimo.fecha if ultimo else datetime.now(_MADRID).date()
     sin_recoger = lavados_30 = con_fecha = 0
     sin_recoger_zona: Counter[str] = Counter()
+    sin_recoger_zid: Counter[str] = Counter()
     for c in cont:
         meta = c.metadatos or {}
         recogida = _fecha_iso(meta.get("ultima_recogida"))
@@ -2010,10 +2013,19 @@ def componer_panel_residuos_sigeus(
             if (referencia - recogida).days > plazo:
                 sin_recoger += 1
                 sin_recoger_zona[meta.get("zona_nombre") or str(c.zona_id)] += 1
+                sin_recoger_zid[c.zona_id] += 1
         lavado = _fecha_iso(meta.get("ultimo_lavado"))
         if lavado is not None and (referencia - lavado).days <= 30:
             lavados_30 += 1
     con_sensor = sum(1 for c in cont if getattr(c, "tiene_sensor", False))
+    # Color de cada zona del mapa: ámbar con algún contenedor fuera de plazo,
+    # rojo si lo está una cuarta parte o más de los de la zona.
+    for punto, zid in zip(puntos, zona_de_punto, strict=True):
+        tarde = sin_recoger_zid.get(zid, 0)
+        if tarde:
+            total = len(grupos[zid])
+            punto["estado"] = "rojo" if tarde * 4 >= total else "ambar"
+            punto["texto"] += f" · {tarde} fuera de plazo"
     fecha_planta = f"{ultimo_planta.fecha:%d/%m/%Y}" if ultimo_planta else "—"
     bloques = [
         BloquePanel(
@@ -2133,13 +2145,18 @@ def componer_panel_residuos_sigeus(
         BloquePanel(
             tipo="mapa",
             titulo="Contenedores del inventario por zona",
-            subtitulo="Posición del punto de recogida en siGEUS",
+            subtitulo="Centro de los contenedores de cada zona · color según los fuera de plazo",
             origen="real",
             ancho=7,
             items=puntos,
             pie=(
-                f"{fmt_num(con_posicion)} de {fmt_num(len(cont))} contenedores con posición; "
-                "el resto la recibe con su primera recogida"
+                f"{fmt_num(con_posicion)} de {fmt_num(len(cont))} contenedores con posición"
+                + (
+                    ""
+                    if con_posicion >= len(cont)
+                    else "; el resto la recibe con su primera recogida o al cargar el JSON "
+                    "de contenedores de siGEUS"
+                )
             ),
         ),
         BloquePanel(

@@ -17,17 +17,24 @@ Elementos → Contenedores, botón de exportar), que añade tipo de contenedor,
 ruta y días de recogida, número y código postal, punto de recogida, última
 recogida, último lavado y sensor volumétrico. Tampoco trae coordenadas. La
 columna «Vecino» (dato personal) se ignora.
+
+Por último lee la **respuesta JSON de la API** que alimenta esa misma rejilla
+(``GET api/cnt/containers/GetListFilteredAsync``, guardada desde las
+herramientas de desarrollo del navegador): trae lo mismo que el Excel y,
+además, la **posición** (``latitude``/``longitude``) y la capacidad de cada
+contenedor. ``neighbour`` (vecino) y el resto de campos no usados se descartan.
 """
 
 from __future__ import annotations
 
 import io
+import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from nijar_dti.connectors.sigeus import fraccion_de
+from nijar_dti.connectors.sigeus import ZONA_HORARIA, fraccion_de
 
 _RE_AREA = re.compile(r"^\s*ÁREA:\s*(.*?)\s*$")
 _RE_RESIDUO = re.compile(r"^\s*RESIDUO:\s*(.*?)\s*$")
@@ -102,6 +109,10 @@ class ContenedorInventario:
     volumetrico: bool = False
     lectura_volumetrico: datetime | None = None
     bateria_volumetrico_pct: int | None = None
+    # Solo en la respuesta JSON de la API (None en PDF y Excel)
+    latitud: float | None = None
+    longitud: float | None = None
+    capacidad_l: int | None = None
 
 
 @dataclass
@@ -126,10 +137,12 @@ class InventarioSigeus:
             "por_fraccion": dict(sorted(por_fraccion.items(), key=lambda kv: -kv[1])),
             "avisos": self.avisos,
         }
-        if self.formato == "xlsx":
+        if self.formato in ("xlsx", "json"):
             resumen["con_sensor_volumetrico"] = sum(1 for c in self.contenedores if c.volumetrico)
             resumen["con_ultima_recogida"] = sum(1 for c in self.contenedores if c.ultima_recogida)
             resumen["con_ultimo_lavado"] = sum(1 for c in self.contenedores if c.ultimo_lavado)
+        if self.formato == "json":
+            resumen["con_posicion"] = sum(1 for c in self.contenedores if c.latitud is not None)
         return resumen
 
 
@@ -410,12 +423,140 @@ def leer_excel_inventario(contenido: bytes) -> InventarioSigeus:
     return parsear_filas_excel(filas)
 
 
+# Recuadro amplio alrededor del término municipal: fuera de él la posición es un error.
+_LAT_VALIDA = (36.5, 37.3)
+_LON_VALIDA = (-2.6, -1.6)
+
+
+def _posicion(lat: Any, lon: Any) -> tuple[float | None, float | None]:
+    """Posición del contenedor o ``(None, None)`` si falta (siGEUS usa 0) o es absurda."""
+    try:
+        la, lo = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None, None
+    if not (_LAT_VALIDA[0] <= la <= _LAT_VALIDA[1] and _LON_VALIDA[0] <= lo <= _LON_VALIDA[1]):
+        return None, None
+    return round(la, 7), round(lo, 7)
+
+
+def _fecha_api(valor: Any) -> datetime | None:
+    """Fecha local sin zona de la API (``2026-11-28T07:10:32``)."""
+    if not isinstance(valor, str) or not valor:
+        return None
+    try:
+        dt = datetime.fromisoformat(valor)
+    except ValueError:
+        return None
+    return dt.astimezone(ZONA_HORARIA).replace(tzinfo=None) if dt.tzinfo else dt
+
+
+def parsear_contenedores_api(datos: Any) -> InventarioSigeus:
+    """Inventario desde la respuesta de ``GetListFilteredAsync`` (lista de contenedores).
+
+    Usa los mismos campos que la exportación a Excel y añade posición y
+    capacidad. Descarta ``neighbour`` (vecino). Lanza ``InventarioSigeusError``
+    si no es una lista de contenedores de siGEUS.
+    """
+    if isinstance(datos, dict):
+        datos = datos.get("data") if isinstance(datos.get("data"), list) else datos.get("items")
+    if not isinstance(datos, list) or not datos:
+        raise InventarioSigeusError("El JSON no contiene una lista de contenedores")
+    if not all(isinstance(f, dict) for f in datos) or not any("code" in f for f in datos):
+        raise InventarioSigeusError(
+            "No parece la respuesta de GetListFilteredAsync de siGEUS (falta «code»)"
+        )
+    inv = InventarioSigeus(formato="json")
+    sin_posicion = inactivos = 0
+    for n, fila in enumerate(datos, start=1):
+        codigo = _celda_texto(fila.get("code"))
+        if not codigo:
+            inv.avisos.append(f"Contenedor {n} sin código: se ignora")
+            continue
+        if fila.get("active") is False:
+            inactivos += 1
+            continue
+        residuo = _celda_texto(fila.get("garbage"))
+        area = _celda_texto(fila.get("area"))
+        direccion = _celda_texto(fila.get("address"))
+        numero = _celda_texto(fila.get("number"))
+        if direccion and numero:
+            direccion = f"{direccion}, {numero}"
+        rutas = tuple(
+            r for r in (x.strip() for x in _celda_texto(fila.get("routes")).split(";")) if r
+        )
+        volumetrico = bool(fila.get("isContainerVolumetric"))
+        lat, lon = _posicion(fila.get("latitude"), fila.get("longitude"))
+        if lat is None:
+            sin_posicion += 1
+        inv.contenedores.append(
+            ContenedorInventario(
+                codigo=codigo,
+                tag=_celda_texto(fila.get("tag")) or codigo,
+                residuo=residuo,
+                fraccion=fraccion_de(0, residuo),
+                municipio=_celda_texto(fila.get("municipality")),
+                direccion=direccion,
+                area=area,
+                tipo=_celda_texto(fila.get("containerType")),
+                ruta=_celda_texto(fila.get("data1")),
+                dias_recogida=_celda_texto(fila.get("data2")),
+                rutas=rutas,
+                pedania=_celda_texto(fila.get("urbanAreaSig")),
+                codigo_postal=_celda_texto(fila.get("postalCode")),
+                punto_recogida=_celda_texto(fila.get("collectionPointId") or ""),
+                ubicacion=_celda_texto(fila.get("ubicObservations")),
+                alta=_fecha_api(fila.get("fromDate")),
+                ultima_recogida=_fecha_api(fila.get("lastCollectionDate")),
+                asociacion_ultima_recogida=_celda_texto(
+                    fila.get("lastCollectionObservation")
+                ).rstrip("."),
+                ultimo_lavado=_fecha_api(fila.get("lastWashDate")),
+                volumetrico=volumetrico,
+                lectura_volumetrico=(
+                    _fecha_api(fila.get("volumetricLastMeasurementDate")) if volumetrico else None
+                ),
+                bateria_volumetrico_pct=(
+                    _celda_entero(fila.get("volumetricBatteryPercent")) if volumetrico else None
+                ),
+                latitud=lat,
+                longitud=lon,
+                capacidad_l=_celda_entero(fila.get("capacity")) or None,
+            )
+        )
+        inv.recuento_por_area[area] = inv.recuento_por_area.get(area, 0) + 1
+    if not inv.contenedores:
+        raise InventarioSigeusError("El JSON no contiene contenedores activos")
+    codigos = [c.codigo for c in inv.contenedores]
+    if len(set(codigos)) != len(codigos):
+        inv.avisos.append("Hay códigos repetidos en el JSON")
+    if inactivos:
+        inv.avisos.append(f"{inactivos} contenedores inactivos: se ignoran")
+    if sin_posicion:
+        inv.avisos.append(f"{sin_posicion} contenedores sin posición válida")
+    sin_area = inv.recuento_por_area.get("", 0)
+    if sin_area:
+        inv.avisos.append(f"{sin_area} contenedores sin área")
+    return inv
+
+
+def leer_json_inventario(contenido: bytes) -> InventarioSigeus:
+    """Lee la respuesta JSON de ``GetListFilteredAsync`` guardada desde el navegador."""
+    try:
+        datos = json.loads(contenido.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InventarioSigeusError(f"No se puede leer el JSON: {exc}") from exc
+    return parsear_contenedores_api(datos)
+
+
 def leer_inventario(contenido: bytes) -> InventarioSigeus:
-    """Inventario desde el PDF del informe o la exportación a Excel (por contenido)."""
+    """Inventario desde el PDF del informe, la exportación a Excel o el JSON de la API."""
     if contenido.startswith(b"%PDF"):
         return leer_pdf_inventario(contenido)
     if contenido.startswith(b"PK"):
         return leer_excel_inventario(contenido)
+    if contenido.lstrip(b"\xef\xbb\xbf \t\r\n")[:1] in (b"[", b"{"):
+        return leer_json_inventario(contenido)
     raise InventarioSigeusError(
-        "Formato no reconocido: sube el PDF del informe o la exportación .xlsx de siGEUS"
+        "Formato no reconocido: sube el PDF del informe, la exportación .xlsx de siGEUS "
+        "o la respuesta JSON de GetListFilteredAsync"
     )

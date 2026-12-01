@@ -6,12 +6,17 @@ Uso (en producción, dentro del contenedor de la API):
     python -m nijar_dti.workers.sincronizar_sigeus --dia 2026-11-30         # un día concreto
     python -m nijar_dti.workers.sincronizar_sigeus --desde 2026-11-01       # rellenar hasta ayer
     python -m nijar_dti.workers.sincronizar_sigeus --desde 2026-11-01 --dry-run   # sin guardar
+    python -m nijar_dti.workers.sincronizar_sigeus --inventario       # contenedores y posición
 
 Guarda el resumen de cada día en ``residuos_recogidas_diarias`` (con los kg
 descargados en planta, Plantas → Entradas), cada descarga en
 ``residuos_entradas_planta``, actualiza los
 contenedores reales (retirando los de demostración la primera vez) y escribe
 los registros de la vertical. Nunca guarda nombres del personal.
+
+``--inventario`` importa en su lugar el inventario de contenedores activos con
+su posición (rejilla R.S.U. → Elementos → Contenedores); la sincronización
+diaria también lo hace tras las recogidas.
 """
 
 from __future__ import annotations
@@ -26,7 +31,11 @@ from nijar_dti.connectors.sigeus import ZONA_HORARIA, SigeusError
 from nijar_dti.core.database import AsyncSessionLocal
 from nijar_dti.core.logging import configure_logging
 from nijar_dti.services import sigeus_service
-from nijar_dti.services.residuos_sigeus_service import guardar_dia, guardar_entradas
+from nijar_dti.services.residuos_sigeus_service import (
+    guardar_dia,
+    guardar_entradas,
+    sincronizar_inventario,
+)
 
 MAX_DIAS = 400
 
@@ -46,6 +55,8 @@ async def ejecutar(a: argparse.Namespace) -> int:
     if not sigeus_service.sigeus_configurado():
         print("siGEUS no está configurado (SIGEUS_USUARIO / SIGEUS_PASSWORD).", file=sys.stderr)
         return 1
+    if a.inventario:
+        return await _inventario(a.dry_run)
     hoy = datetime.now(ZONA_HORARIA).date()
     dias = dias_a_sincronizar(a.dia, a.desde, hoy)
     if not dias:
@@ -79,12 +90,35 @@ async def ejecutar(a: argparse.Namespace) -> int:
     return 1 if fallos else 0
 
 
+async def _inventario(dry_run: bool) -> int:
+    try:
+        if dry_run:
+            inv = await sigeus_service.inventario_contenedores()
+            print(json.dumps(inv.resumen(), ensure_ascii=False, indent=2))
+            print("Dry-run: no se ha guardado nada.")
+            return 0
+        async with AsyncSessionLocal() as db:
+            resultado = await sincronizar_inventario(db)
+            await db.commit()
+    except (SigeusError, ValueError) as exc:
+        print(f"No se puede leer el inventario: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(resultado, ensure_ascii=False, indent=2))
+    if "inventario_error" in resultado:
+        return 1
+    print("Guardado.")
+    return 0
+
+
 def main() -> None:
     configure_logging()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     grupo = p.add_mutually_exclusive_group()
     grupo.add_argument("--dia", type=date.fromisoformat, help="día concreto (AAAA-MM-DD)")
     grupo.add_argument("--desde", type=date.fromisoformat, help="primer día del rango (hasta ayer)")
+    grupo.add_argument(
+        "--inventario", action="store_true", help="importa los contenedores con su posición"
+    )
     p.add_argument("--dry-run", action="store_true", help="lee y calcula sin guardar")
     sys.exit(asyncio.run(ejecutar(p.parse_args())))
 

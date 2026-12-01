@@ -27,7 +27,7 @@ import unicodedata
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nijar_dti.connectors.sigeus import (
@@ -220,6 +220,11 @@ async def guardar_dia(db: AsyncSession, dia: date, eventos: list[EventoRsu]) -> 
                 valores_c["tiene_sensor"] = previo.tiene_sensor
                 for clave in ("direccion", "zona_nombre", "zona_sigeus", "fraccion_desconocida"):
                     nuevos_meta.pop(clave, None)
+            if meta_previa.get("posicion") == "inventario" and previo.latitud is not None:
+                # La posición del inventario es la del contenedor; la del evento, la
+                # del punto o del camión.
+                valores_c["latitud"] = previo.latitud
+                valores_c["longitud"] = previo.longitud
             valores_c["metadatos"] = {**meta_previa, **nuevos_meta}
             for clave, valor in valores_c.items():
                 setattr(previo, clave, valor)
@@ -281,6 +286,7 @@ async def guardar_dia(db: AsyncSession, dia: date, eventos: list[EventoRsu]) -> 
     }
 
 
+_NOMBRE_FORMATO = {"pdf": "PDF", "xlsx": "Excel", "json": "API"}
 ZONA_ALMACEN = "STOCK EN BASE"  # área de siGEUS de los contenedores retirados en base
 
 
@@ -307,7 +313,7 @@ def _iso_local(dt: datetime | None) -> str | None:
 
 
 def _extras_excel(c: ContenedorInventario) -> dict[str, Any]:
-    """Campos que solo trae la exportación a Excel (no se añaden si están vacíos)."""
+    """Campos que solo traen el Excel y el JSON de la API (no se añaden si están vacíos)."""
     extras: dict[str, Any] = {
         "tipo": c.tipo,
         "ruta_asignada": c.ruta,
@@ -319,6 +325,9 @@ def _extras_excel(c: ContenedorInventario) -> dict[str, Any]:
         "ubicacion": c.ubicacion,
         "alta": _iso_local(c.alta),
         "ultimo_lavado": _iso_local(c.ultimo_lavado),
+        "capacidad_l": c.capacidad_l,
+        # La posición del inventario (API de siGEUS) manda sobre la de las recogidas.
+        "posicion": "inventario" if c.latitud is not None else None,
     }
     if c.volumetrico:
         extras["volumetrico"] = {
@@ -343,10 +352,13 @@ def _aplicar_ultima_recogida(meta: dict[str, Any], c: ContenedorInventario) -> N
 async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[str, Any]:
     """Carga el inventario completo del informe de siGEUS. Idempotente.
 
-    Crea los contenedores que faltan (sin coordenadas: la posición llega con su
-    primera recogida), actualiza zona, fracción y datos del resto conservando
-    posición, ruta y última recogida, retira los de demostración y marca como
+    Crea los contenedores que faltan, actualiza zona, fracción y datos del resto
+    conservando ruta y última recogida, retira los de demostración y marca como
     ``en_inventario = False`` los reales que ya no aparecen (dados de baja).
+
+    La posición solo la trae el JSON de la API (``GetListFilteredAsync``): con
+    él se fija la de cada contenedor y las recogidas ya no la cambian. Con el
+    PDF o el Excel se conserva la que hubiera (la de su última recogida).
     """
     borrado = await db.execute(delete(Contenedor).where(Contenedor.codigo.like(f"{PREFIJO_DEMO}%")))
     retirados_demo = int(getattr(borrado, "rowcount", 0) or 0)
@@ -359,7 +371,8 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
         ).scalars()
     }
     nuevos = actualizados = 0
-    excel = inv.formato == "xlsx"
+    excel = inv.formato in ("xlsx", "json")
+    con_posicion = 0
     vistos: set[str] = set()
     for c in inv.contenedores:
         codigo = c.codigo[:20]
@@ -380,12 +393,13 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
                     llenado_pct=None,
                     ruta=c.ruta[:40] or None,
                     estado=EstadoVertical.OPERATIVO,
-                    latitud=None,
-                    longitud=None,
+                    latitud=c.latitud,
+                    longitud=c.longitud,
                     metadatos=meta,
                 )
             )
             nuevos += 1
+            con_posicion += c.latitud is not None
             continue
         previo.zona_id = zona_id[:40]
         if c.fraccion:
@@ -403,6 +417,10 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
             if c.ruta:
                 previo.ruta = c.ruta[:40]
             _aplicar_ultima_recogida(combinado, c)
+        if c.latitud is not None and c.longitud is not None:
+            previo.latitud = c.latitud
+            previo.longitud = c.longitud
+            con_posicion += 1
         previo.metadatos = combinado
         actualizados += 1
     de_baja = 0
@@ -418,7 +436,8 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
         db,
         "residuos",
         "inventario",
-        f"Inventario de siGEUS cargado ({'Excel' if excel else 'PDF'}): {len(vistos)} "
+        f"Inventario de siGEUS cargado ({_NOMBRE_FORMATO.get(inv.formato, inv.formato)}): "
+        f"{len(vistos)} "
         f"contenedores activos ({nuevos} nuevos, {actualizados} actualizados, "
         f"{de_baja} ya no figuran)",
         origen=FUENTE,
@@ -436,6 +455,7 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
         "avisos": resumen["avisos"],
         "formato": inv.formato,
         "con_sensor_volumetrico": sum(1 for c in inv.contenedores if c.volumetrico),
+        "con_posicion": con_posicion,
     }
 
 
@@ -540,6 +560,41 @@ async def sincronizar_dia(db: AsyncSession, dia: date) -> dict[str, Any]:
     return resultado
 
 
+# Si la API devuelve menos de esta parte del inventario guardado, la respuesta se
+# considera incompleta y no se importa (evita dar de baja contenedores por error).
+MINIMO_INVENTARIO_API = 0.8
+
+
+async def sincronizar_inventario(db: AsyncSession) -> dict[str, Any]:
+    """Importa el inventario con posiciones desde la API de siGEUS (rejilla de contenedores).
+
+    No importa nada si la respuesta trae menos del 80 % de los contenedores en
+    inventario que ya hay guardados.
+    """
+    from nijar_dti.services import sigeus_service
+
+    inv = await sigeus_service.inventario_contenedores()
+    guardados = (
+        await db.execute(
+            select(func.count(Contenedor.id)).where(
+                Contenedor.metadatos["fuente"].as_string() == FUENTE,
+                Contenedor.metadatos["en_inventario"].as_boolean().is_(True),
+            )
+        )
+    ).scalar_one()
+    if guardados and len(inv.contenedores) < MINIMO_INVENTARIO_API * guardados:
+        logger.warning(
+            "sigeus_inventario_incompleto", recibidos=len(inv.contenedores), guardados=guardados
+        )
+        return {
+            "inventario_error": (
+                f"La API devolvió {len(inv.contenedores)} contenedores de {guardados} en "
+                "inventario: no se importa"
+            )
+        }
+    return await importar_inventario(db, inv)
+
+
 async def fuente_contenedores(db: AsyncSession) -> str | None:
     """``"sigeus"`` si los contenedores cargados son los reales; None si son de demo."""
     hay = (
@@ -595,6 +650,23 @@ async def sincronizacion_diaria_loop(hora: int) -> None:
                     continue
                 resultado = await sincronizar_dia(db, ayer)
                 await db.commit()
+                try:
+                    inventario = await sincronizar_inventario(db)
+                    await db.commit()
+                    resultado["inventario"] = {
+                        k: inventario[k]
+                        for k in (
+                            "contenedores",
+                            "nuevos",
+                            "ya_no_figuran",
+                            "con_posicion",
+                            "inventario_error",
+                        )
+                        if k in inventario
+                    }
+                except Exception as exc:  # noqa: BLE001 — las recogidas ya están guardadas
+                    await db.rollback()
+                    resultado["inventario_error"] = str(exc)[:200]
             logger.info("Sincronización diaria de siGEUS", **resultado)
         except Exception as exc:  # noqa: BLE001 — el bucle no debe morir
             logger.error("Error en la sincronización diaria de siGEUS", error=str(exc))

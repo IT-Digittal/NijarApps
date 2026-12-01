@@ -22,6 +22,7 @@ from nijar_dti.connectors.sigeus import (
     contenedores_desde_eventos,
     resumen_recogidas,
 )
+from nijar_dti.connectors.sigeus_inventario import InventarioSigeus
 
 _cliente: ClienteSigeus | None = None
 
@@ -90,6 +91,13 @@ def recursos_entradas(settings: Settings | None = None) -> tuple[int, ...]:
 async def entradas_dia(dia: date) -> list[EntradaPlanta]:
     """Descargas en planta de un día local (báscula de planta: toneladas reales)."""
     return await _obtener_cliente().entradas_dia(dia, recursos_entradas())
+
+
+async def inventario_contenedores() -> InventarioSigeus:
+    """Inventario de contenedores activos con su posición (API de la rejilla)."""
+    from nijar_dti.connectors.sigeus_inventario import parsear_contenedores_api
+
+    return parsear_contenedores_api(await _obtener_cliente().contenedores())
 
 
 async def recogidas_dia(dia: date) -> dict[str, Any]:
