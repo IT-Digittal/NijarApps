@@ -1925,9 +1925,9 @@ def componer_panel_residuos_sigeus(
     """Panel de Residuos con el inventario y las recogidas reales de siGEUS.
 
     ``dias`` son filas de ``residuos_recogidas_diarias`` (orden ascendente),
-    ``cont`` los contenedores reales. Las toneladas mensuales siguen siendo el
-    histórico de la plataforma: las pesadas de siGEUS en ruta son parciales y
-    no se suman como total recogido.
+    ``cont`` los contenedores reales. Las toneladas salen de la báscula de
+    planta (Plantas → Entradas, ``kg_planta``); las pesadas en ruta son
+    parciales y nunca se suman como total recogido.
     """
     ultimo = dias[-1] if dias else None
     semana = list(dias[-7:])
@@ -1971,6 +1971,17 @@ def componer_panel_residuos_sigeus(
     )
     con_posicion = sum(1 for zs in grupos.values() for _ in zs)
     etq_t, series_t = serie_con_prevision(ton, 24, 3)
+
+    # Báscula de planta: días ya leídos de Plantas → Entradas
+    dias_planta = [d for d in dias if getattr(d, "kg_planta", None) is not None]
+    ultimo_planta = dias_planta[-1] if dias_planta else None
+    kg_fr_planta: defaultdict[str, float] = defaultdict(float)
+    for d in dias_planta[-7:]:
+        planta = (d.detalle or {}).get("planta") or {}
+        for k, v in (planta.get("kg_por_fraccion") or {}).items():
+            kg_fr_planta[k] += float(v)
+    t_ultimo = float(ultimo_planta.kg_planta) / 1000 if ultimo_planta else None
+    fecha_planta = f"{ultimo_planta.fecha:%d/%m/%Y}" if ultimo_planta else "—"
     bloques = [
         BloquePanel(
             tipo="linea",
@@ -2080,9 +2091,51 @@ def componer_panel_residuos_sigeus(
             ),
         ),
         BloquePanel(
+            tipo="barras",
+            titulo="Toneladas descargadas en planta cada día",
+            subtitulo="Últimos 30 días · báscula de la planta de destino",
+            origen="real",
+            ancho=8,
+            alto=260,
+            etiquetas=[f"{d.fecha:%d/%m}" for d in dias_planta],
+            series=[
+                SerieGrafico(
+                    nombre="Toneladas",
+                    valores=[round(float(d.kg_planta) / 1000, 1) for d in dias_planta],
+                    color="teal",
+                )
+            ],
+            unidad="t",
+            pie="Fuente: siGEUS (Distromel) · Plantas → Entradas",
+        )
+        if dias_planta
+        else pendiente(
+            "Toneladas descargadas en planta cada día",
+            "Aún no se han leído las descargas en planta de siGEUS.",
+            8,
+        ),
+        BloquePanel(
+            tipo="ranking",
+            titulo="Toneladas por fracción",
+            subtitulo="Últimos 7 días · báscula de planta",
+            origen="real",
+            ancho=4,
+            items=[
+                {
+                    "nombre": _NOMBRES_FRACCION.get(f, "Mezcla y otros" if f == "otros" else f),
+                    "valor": round(kg / 1000, 1),
+                    "texto": f"{fmt_num(kg / 1000, 1)} t",
+                    "color": _COLOR_FRACCION.get(f, "navy"),
+                }
+                for f, kg in sorted(kg_fr_planta.items(), key=lambda kv: -kv[1])
+            ],
+        )
+        if kg_fr_planta
+        else pendiente("Toneladas por fracción", "Sin descargas en planta en 7 días.", 4),
+        BloquePanel(
             tipo="linea",
             titulo="Toneladas recogidas al mes y previsión",
-            subtitulo="Histórico de la plataforma · el total real llegará con las descargas en planta",
+            subtitulo="Meses completos pesados en planta; los anteriores, histórico de ejemplo",
             origen=origen_serie(ton),
             ancho=6,
             alto=260,
@@ -2096,7 +2149,10 @@ def componer_panel_residuos_sigeus(
             [
                 ("siGEUS: contenedores y recogidas diarias", "real"),
                 ("Histórico mensual de toneladas", origen_serie(ton)),
-                ("siGEUS: descargas en planta (toneladas reales)", "integrar"),
+                (
+                    "siGEUS: descargas en planta (toneladas reales)",
+                    "real" if dias_planta else "integrar",
+                ),
                 ("Sensores de llenado", "integrar"),
                 ("siGEUS: lavados, órdenes de trabajo y flota", "integrar"),
             ]
@@ -2106,6 +2162,7 @@ def componer_panel_residuos_sigeus(
                 "¿Cuántos contenedores se vaciaron ayer?",
                 "¿Qué zonas concentran más recogidas?",
                 "¿Cuántos camiones trabajaron?",
+                "¿Cuántas toneladas se llevaron a planta ayer?",
             ]
         ),
     ]
@@ -2178,13 +2235,29 @@ def componer_panel_residuos_sigeus(
                 color_valor="coral" if calidad else None,
             ),
             kpi(
+                "Toneladas a planta",
+                fmt_num(t_ultimo, 1) if t_ultimo is not None else "—",
+                unidad="t",
+                origen="real" if t_ultimo is not None else "integrar",
+                detalle=(
+                    f"el {fecha_planta} · {fmt_num(ultimo_planta.descargas_planta or 0)} viajes"
+                    if ultimo_planta
+                    else "pendiente de leer Plantas → Entradas"
+                ),
+                icono="trash",
+                color="teal",
+                serie=[round(float(d.kg_planta) / 1000, 1) for d in dias_planta],
+            ),
+            kpi(
                 "Toneladas del mes",
                 fmt_num(ton[-1][1]) if ton else "—",
                 unidad="t",
                 var=_yoy(ton),
                 origen=origen_serie(ton),
                 bajar_bueno=True,
-                detalle="histórico de la plataforma",
+                detalle=(
+                    "pesadas en planta" if origen_serie(ton) == "real" else "histórico de ejemplo"
+                ),
                 icono="trash",
                 serie=[v for _, v in ton],
             ),

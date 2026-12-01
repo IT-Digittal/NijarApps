@@ -7,7 +7,9 @@ Uso (en producción, dentro del contenedor de la API):
     python -m nijar_dti.workers.sincronizar_sigeus --desde 2026-11-01       # rellenar hasta ayer
     python -m nijar_dti.workers.sincronizar_sigeus --desde 2026-11-01 --dry-run   # sin guardar
 
-Guarda el resumen de cada día en ``residuos_recogidas_diarias``, actualiza los
+Guarda el resumen de cada día en ``residuos_recogidas_diarias`` (con los kg
+descargados en planta, Plantas → Entradas), cada descarga en
+``residuos_entradas_planta``, actualiza los
 contenedores reales (retirando los de demostración la primera vez) y escribe
 los registros de la vertical. Nunca guarda nombres del personal.
 """
@@ -24,7 +26,7 @@ from nijar_dti.connectors.sigeus import ZONA_HORARIA, SigeusError
 from nijar_dti.core.database import AsyncSessionLocal
 from nijar_dti.core.logging import configure_logging
 from nijar_dti.services import sigeus_service
-from nijar_dti.services.residuos_sigeus_service import guardar_dia
+from nijar_dti.services.residuos_sigeus_service import guardar_dia, guardar_entradas
 
 MAX_DIAS = 400
 
@@ -59,7 +61,15 @@ async def ejecutar(a: argparse.Namespace) -> int:
                 fallos += 1
                 resultados.append({"dia": dia.isoformat(), "error": str(exc)})
                 continue
-            resultados.append(await guardar_dia(db, dia, eventos))
+            resultado = await guardar_dia(db, dia, eventos)
+            try:
+                entradas = await sigeus_service.entradas_dia(dia)
+            except SigeusError as exc:
+                fallos += 1
+                resultado["entradas_error"] = str(exc)
+            else:
+                resultado.update(await guardar_entradas(db, dia, entradas))
+            resultados.append(resultado)
             if not a.dry_run:
                 await db.commit()
         if a.dry_run:

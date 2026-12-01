@@ -31,8 +31,15 @@ Endpoints de negocio capturados del panel (pantalla RSU → Recogidas):
   Cada fila trae el contenedor (tag RFID, tipo, capacidad, zona, dirección),
   el punto de recogida con coordenadas, la fracción, el peso y las rutas.
 
-Las filas incluyen el nombre del personal (``personalResources``): el parseo
-lo descarta y nunca se guarda ni se muestra.
+- ``POST api/Cmn/LandfillInputs/GetListAsync?dateFrom=…&dateTo=…&garbageId=undefined
+  &landfillId=undefined`` con la lista de vehículos como cuerpo → descargas de
+  los camiones en planta (pantalla Plantas → Entradas): planta, residuo, código
+  LER, **kg pesados en la báscula de la planta** (``weight``), kg y número de
+  levantamientos de la ruta y desviación. Es el dato real de toneladas: las
+  pesadas en ruta de los eventos son parciales.
+
+Las filas incluyen el nombre del personal (``personalResources`` /
+``staffResource``): el parseo lo descarta y nunca se guarda ni se muestra.
 
 Credenciales en ``SIGEUS_USUARIO`` / ``SIGEUS_PASSWORD``; nunca se versionan.
 """
@@ -58,6 +65,7 @@ RUTA_RENOVAR = "Api/Session/RenewToken"
 RUTA_COMPROBAR = "Api/Session/checkAuthAsync"
 RUTA_USUARIO_ACTUAL = "api/session/user/current"
 RUTA_EVENTOS_RSU = "api/rsu/events/GetListAsync"
+RUTA_ENTRADAS_PLANTA = "api/Cmn/LandfillInputs/GetListAsync"
 
 ZONA_HORARIA = ZoneInfo("Europe/Madrid")
 
@@ -97,6 +105,11 @@ RECURSOS_NIJAR: tuple[int, ...] = (
     6,
     38,
 )
+
+# Vehículos que envía el panel en la pantalla Plantas → Entradas (incluye 46–49).
+RECURSOS_ENTRADAS_NIJAR: tuple[int, ...] = (
+    59, 68, 12, 11, 46, 47, 48, 49, 13, 14, 4, 8, 2, 9, 3, 7, 10, 42, 37, 40, 39, 5, 6, 38,
+)  # fmt: skip
 
 # Fracciones: por ``garbageId`` del catálogo de tipos y, de respaldo, por nombre.
 FRACCION_POR_GARBAGE_ID: dict[int, str] = {
@@ -556,6 +569,106 @@ def contenedores_desde_eventos(eventos: list[EventoRsu]) -> dict[str, Contenedor
     return resultado
 
 
+# ---------------------- Entradas en planta (parseo puro) ----------------------
+
+
+def construir_params_entradas(desde: datetime, hasta: datetime) -> dict[str, str]:
+    """Parámetros de consulta exactos que envía el panel a ``LandfillInputs``."""
+    return {
+        "dateFrom": _iso_utc(desde),
+        "dateTo": _iso_utc(hasta),
+        "garbageId": "undefined",
+        "landfillId": "undefined",
+    }
+
+
+@dataclass(frozen=True)
+class EntradaPlanta:
+    """Descarga de un camión en planta (Plantas → Entradas), sin datos personales."""
+
+    entrada_id: int
+    inicio: datetime | None
+    fin: datetime | None  # momento de la descarga: el día de la entrada es el de ``fin``
+    vehiculo_id: int | None
+    matricula: str
+    tipo_vehiculo: str
+    fraccion: str | None
+    residuo: str
+    ler: str
+    planta_id: int | None
+    planta: str
+    planta_municipio: str
+    kg_planta: float
+    kg_ruta: float
+    levantamientos: int
+    ruta: str
+    ruta_codigo: str
+    desviacion_pct: float | None
+
+
+def parsear_entrada(fila: Any) -> EntradaPlanta | None:
+    """Convierte una fila de ``LandfillInputs`` en ``EntradaPlanta``.
+
+    Descarta ``staffResource`` (nombre del personal). ``None`` si la fila no
+    es un objeto o no trae ``id``.
+    """
+    if not isinstance(fila, dict):
+        return None
+    entrada_id = _entero(fila.get("id"))
+    if entrada_id is None:
+        return None
+    matricula = _texto(fila.get("resourceRegistration"))
+    if not matricula:
+        matricula, _ = separar_vehiculo(fila.get("equipmentResource"))
+    residuo = _texto(fila.get("garbage"))
+    return EntradaPlanta(
+        entrada_id=entrada_id,
+        inicio=_fecha_local(fila.get("startDate")),
+        fin=_fecha_local(fila.get("endDate")),
+        vehiculo_id=_entero(fila.get("equipmentResourceId")),
+        matricula=matricula,
+        tipo_vehiculo=_texto(fila.get("resourceType")),
+        fraccion=fraccion_de(fila.get("garbageId"), residuo),
+        residuo=residuo,
+        ler=_texto(fila.get("ler")),
+        planta_id=_entero(fila.get("landfillId")),
+        planta=_texto(fila.get("landfillName")) or _texto(fila.get("landfillDescription")),
+        planta_municipio=_texto(fila.get("municipality")),
+        kg_planta=max(_flotante(fila.get("weight")) or 0.0, 0.0),
+        kg_ruta=max(_flotante(fila.get("pickupsWeight")) or 0.0, 0.0),
+        levantamientos=max(_entero(fila.get("pickupsNumber")) or 0, 0),
+        ruta=_texto(fila.get("routeName")),
+        ruta_codigo=_texto(fila.get("routeCode")),
+        desviacion_pct=_flotante(fila.get("weightDetourPercent")),
+    )
+
+
+def parsear_entradas(datos: Any) -> list[EntradaPlanta]:
+    """Entradas válidas ordenadas por momento de descarga."""
+    filas = datos if isinstance(datos, list) else []
+    entradas = [e for e in (parsear_entrada(f) for f in filas) if e is not None]
+    tope = datetime.max.replace(tzinfo=ZONA_HORARIA)
+    return sorted(entradas, key=lambda e: (e.fin or tope, e.entrada_id))
+
+
+def resumen_entradas(entradas: list[EntradaPlanta]) -> dict[str, Any]:
+    """Kg descargados en planta: total y por fracción, planta y vehículo."""
+    kg_fr: defaultdict[str, float] = defaultdict(float)
+    kg_planta: defaultdict[str, float] = defaultdict(float)
+    kg_veh: defaultdict[str, float] = defaultdict(float)
+    for e in entradas:
+        kg_fr[e.fraccion or "otros"] += e.kg_planta
+        kg_planta[e.planta or "sin planta"] += e.kg_planta
+        kg_veh[e.matricula or "sin vehículo"] += e.kg_planta
+    return {
+        "descargas": len(entradas),
+        "kg_planta": round(sum(e.kg_planta for e in entradas), 1),
+        "kg_por_fraccion": {k: round(v, 1) for k, v in kg_fr.items()},
+        "kg_por_planta": {k: round(v, 1) for k, v in kg_planta.items()},
+        "kg_por_vehiculo": {k: round(v, 1) for k, v in kg_veh.items()},
+    }
+
+
 # ------------------------------- Cliente REST -------------------------------
 
 
@@ -697,9 +810,11 @@ class ClienteSigeus:
         """GET autenticado a una ruta relativa (p. ej. ``api/session/user/current``)."""
         return await self._llamar("GET", ruta, params=params)
 
-    async def post(self, ruta: str, json_body: Any | None = None) -> Any:
+    async def post(
+        self, ruta: str, json_body: Any | None = None, params: dict[str, Any] | None = None
+    ) -> Any:
         """POST autenticado (el backend usa POST también para listados ``GetListAsync``)."""
-        return await self._llamar("POST", ruta, json_body=json_body)
+        return await self._llamar("POST", ruta, params=params, json_body=json_body)
 
     async def comprobar_sesion(self) -> bool:
         """``checkAuthAsync``: True si el backend acepta la sesión actual."""
@@ -735,3 +850,23 @@ class ClienteSigeus:
         """Eventos de un día local completo (00:00–23:59:59 hora de Madrid)."""
         desde, hasta = rango_dia(dia)
         return await self.eventos_rsu(desde, hasta, resource_ids)
+
+    async def entradas_planta(
+        self,
+        desde: datetime,
+        hasta: datetime,
+        resource_ids: list[int] | tuple[int, ...] = RECURSOS_ENTRADAS_NIJAR,
+    ) -> list[EntradaPlanta]:
+        """Descargas en planta con fin entre dos instantes (Plantas → Entradas)."""
+        params = construir_params_entradas(desde, hasta)
+        return parsear_entradas(
+            await self.post(RUTA_ENTRADAS_PLANTA, list(resource_ids), params=params)
+        )
+
+    async def entradas_dia(
+        self, dia: date, resource_ids: list[int] | tuple[int, ...] = RECURSOS_ENTRADAS_NIJAR
+    ) -> list[EntradaPlanta]:
+        """Descargas en planta de un día local (por momento de descarga)."""
+        desde, hasta = rango_dia(dia)
+        entradas = await self.entradas_planta(desde, hasta, resource_ids)
+        return [e for e in entradas if e.fin is not None and e.fin.date() == dia]

@@ -39,6 +39,7 @@ from nijar_dti.models.usuario import Usuario
 from nijar_dti.models.verticales import (
     CamaraCCTV,
     Contenedor,
+    EntradaPlantaResiduos,
     PuntoMovilidad,
     RecogidaDiariaResiduos,
     SectorAgua,
@@ -55,6 +56,7 @@ __all__ = [
     "ConsumoHorarioEnergia",
     "ConsumoIA",
     "Contenedor",
+    "EntradaPlantaResiduos",
     "RecogidaDiariaResiduos",
     "Contenido",
     "ContextoTuristico",

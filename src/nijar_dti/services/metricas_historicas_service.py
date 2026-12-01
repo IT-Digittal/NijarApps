@@ -11,12 +11,13 @@ vertical    indicador       fuente                                         orige
 energia     consumo_kwh     Datadis: CUPS municipales salvo alumbrado       datadis
 energia     coste_eur       consumo real × €/kWh medio de los suministros   estimado
 alumbrado   consumo_kwh     Datadis: curva horaria de los CUPS de alumbrado datadis
+residuos    toneladas       siGEUS: báscula de planta (Plantas → Entradas)  sigeus
 ==========  ==============  =============================================  =========
 
 Los CUPS de alumbrado se cuentan solo en ``alumbrado`` (la portada suma ambos
 para el gasto eléctrico total, sin duplicar).
 
-Agua (concesionaria), residuos (siGEUS), accesos (aforos) e incidencias de
+Agua (concesionaria), accesos (aforos) e incidencias de
 seguridad (112 / Policía Local) se añadirán al registro ``CAPTURADORES`` en
 cuanto esas fuentes estén integradas; hasta entonces su histórico sigue siendo
 el de ejemplo y el panel lo indica.
@@ -45,13 +46,13 @@ from nijar_dti.config import get_settings
 from nijar_dti.core.logging import get_logger
 from nijar_dti.models.energia_datadis import ConsumoHorarioEnergia
 from nijar_dti.models.metrica_historica import MetricaHistorica
-from nijar_dti.models.verticales import SuministroEnergia
+from nijar_dti.models.verticales import RecogidaDiariaResiduos, SuministroEnergia
 
 logger = get_logger(__name__)
 
 MADRID = ZoneInfo("Europe/Madrid")
 FUENTE_DATADIS = "datadis"
-ORIGENES_REALES = frozenset({"datadis"})
+ORIGENES_REALES = frozenset({"datadis", "sigeus"})
 MARGEN_DIAS = 2  # días sin lectura tolerados al final de un mes (retraso de Datadis)
 _CERROJO_CAPTURA = 18_002_026  # clave del pg_advisory_xact_lock (una captura a la vez)
 
@@ -166,6 +167,33 @@ async def _capturar_alumbrado(db: AsyncSession, periodo: str) -> list[ValorCaptu
     return [ValorCapturado("alumbrado", "consumo_kwh", periodo, consumo, "kWh", "datadis")]
 
 
+async def _capturar_residuos(db: AsyncSession, periodo: str) -> list[ValorCapturado]:
+    """Toneladas del mes pesadas en planta; solo si están sincronizados todos sus días."""
+    inicio, _, dias = rango_mes(periodo)
+    primero = inicio.date()
+    ultimo = primero + timedelta(days=dias - 1)
+    total, dias_con_dato = (
+        await db.execute(
+            select(
+                func.coalesce(func.sum(RecogidaDiariaResiduos.kg_planta), 0),
+                func.count(RecogidaDiariaResiduos.id),
+            ).where(
+                RecogidaDiariaResiduos.fecha >= primero,
+                RecogidaDiariaResiduos.fecha <= ultimo,
+                RecogidaDiariaResiduos.kg_planta.is_not(None),
+            )
+        )
+    ).one()
+    # Sin margen: un día sin sincronizar es una descarga de menos en el total.
+    if int(dias_con_dato or 0) < dias or not total:
+        return []
+    return [
+        ValorCapturado(
+            "residuos", "toneladas", periodo, round(float(total) / 1000, 1), "t", "sigeus"
+        )
+    ]
+
+
 Capturador = Callable[[AsyncSession, str], Awaitable[list[ValorCapturado]]]
 
 # Registro de fuentes reales. Para integrar una nueva (siGEUS, concesionaria del
@@ -173,6 +201,7 @@ Capturador = Callable[[AsyncSession, str], Awaitable[list[ValorCapturado]]]
 CAPTURADORES: dict[str, Capturador] = {
     "energia": _capturar_energia,
     "alumbrado": _capturar_alumbrado,
+    "residuos": _capturar_residuos,
 }
 
 

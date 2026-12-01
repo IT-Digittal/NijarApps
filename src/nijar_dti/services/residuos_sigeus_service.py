@@ -33,8 +33,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from nijar_dti.connectors.sigeus import (
     ZONA_HORARIA,
     ContenedorSigeus,
+    EntradaPlanta,
     EventoRsu,
     contenedores_desde_eventos,
+    resumen_entradas,
     resumen_recogidas,
 )
 from nijar_dti.connectors.sigeus_inventario import ContenedorInventario, InventarioSigeus
@@ -43,6 +45,7 @@ from nijar_dti.models.fuente_dato import FuenteDato
 from nijar_dti.models.registro_vertical import RegistroVertical
 from nijar_dti.models.verticales import (
     Contenedor,
+    EntradaPlantaResiduos,
     EstadoVertical,
     FraccionResiduo,
     RecogidaDiariaResiduos,
@@ -175,6 +178,10 @@ async def guardar_dia(db: AsyncSession, dia: date, eventos: list[EventoRsu]) -> 
     if fila is None:
         db.add(RecogidaDiariaResiduos(**valores))
     else:
+        # Las descargas en planta del día (guardar_entradas) se conservan.
+        planta = (fila.detalle or {}).get("planta") if isinstance(fila.detalle, dict) else None
+        if planta is not None:
+            valores["detalle"] = {**(valores["detalle"] or {}), "planta": planta}
         for clave, valor in valores.items():
             setattr(fila, clave, valor)
 
@@ -375,12 +382,105 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
     }
 
 
+# ------------------------------------------------- entradas en planta -------
+def fila_entrada_planta(dia: date, e: EntradaPlanta) -> dict[str, Any]:
+    """Valores de ``EntradaPlantaResiduos`` (sin datos personales)."""
+    return {
+        "sigeus_id": e.entrada_id,
+        "fecha": dia,
+        "descarga": e.fin,
+        "inicio": e.inicio,
+        "vehiculo_id": e.vehiculo_id,
+        "matricula": e.matricula[:30],
+        "tipo_vehiculo": e.tipo_vehiculo[:60],
+        "fraccion": e.fraccion,
+        "residuo": e.residuo[:80],
+        "ler": e.ler[:20],
+        "planta": e.planta[:120],
+        "kg_planta": e.kg_planta,
+        "kg_ruta": e.kg_ruta,
+        "levantamientos": e.levantamientos,
+        "ruta": e.ruta[:120],
+        "desviacion_pct": e.desviacion_pct,
+    }
+
+
+async def guardar_entradas(
+    db: AsyncSession, dia: date, entradas: list[EntradaPlanta]
+) -> dict[str, Any]:
+    """Guarda las descargas en planta de ``dia`` y su total en el resumen diario.
+
+    Idempotente: sustituye las descargas del día (y cualquier fila con el mismo
+    id de siGEUS que se hubiera guardado en otro día).
+    """
+    resumen = resumen_entradas(entradas)
+    ids = [e.entrada_id for e in entradas]
+    condicion = EntradaPlantaResiduos.fecha == dia
+    if ids:
+        condicion = condicion | EntradaPlantaResiduos.sigeus_id.in_(ids)
+    await db.execute(delete(EntradaPlantaResiduos).where(condicion))
+    for e in entradas:
+        db.add(EntradaPlantaResiduos(**fila_entrada_planta(dia, e)))
+
+    fila = (
+        await db.execute(select(RecogidaDiariaResiduos).where(RecogidaDiariaResiduos.fecha == dia))
+    ).scalar_one_or_none()
+    if fila is None:
+        fila = RecogidaDiariaResiduos(fecha=dia)
+        db.add(fila)
+    fila.kg_planta = resumen["kg_planta"]
+    fila.descargas_planta = resumen["descargas"]
+    detalle = dict(fila.detalle) if isinstance(fila.detalle, dict) else {}
+    detalle["planta"] = {
+        "kg_por_fraccion": resumen["kg_por_fraccion"],
+        "kg_por_planta": resumen["kg_por_planta"],
+        "kg_por_vehiculo": resumen["kg_por_vehiculo"],
+    }
+    fila.detalle = detalle
+
+    momento = datetime.combine(dia, datetime.max.time(), tzinfo=ZONA_HORARIA).astimezone(UTC)
+    await db.execute(
+        delete(RegistroVertical).where(
+            RegistroVertical.vertical == "residuos",
+            RegistroVertical.origen == FUENTE,
+            RegistroVertical.momento == momento,
+            RegistroVertical.tipo == "descarga_planta",
+        )
+    )
+    if entradas:
+        toneladas = resumen["kg_planta"] / 1000
+        await registros_service.registrar_seguro(
+            db,
+            "residuos",
+            "descarga_planta",
+            f"{dia:%d/%m/%Y}: {toneladas:.1f} t descargadas en planta en "
+            f"{resumen['descargas']} viajes",
+            origen=FUENTE,
+            datos={k: resumen[k] for k in ("descargas", "kg_planta", "kg_por_fraccion")},
+            momento=momento,
+        )
+    await db.flush()
+    return {
+        "descargas_planta": resumen["descargas"],
+        "kg_planta": resumen["kg_planta"],
+        "kg_planta_por_fraccion": resumen["kg_por_fraccion"],
+    }
+
+
 async def sincronizar_dia(db: AsyncSession, dia: date) -> dict[str, Any]:
-    """Lee de siGEUS los eventos de ``dia`` y los guarda."""
+    """Lee de siGEUS los eventos y las descargas en planta de ``dia`` y los guarda."""
     from nijar_dti.services import sigeus_service
 
     eventos = await sigeus_service.eventos_dia(dia)
-    return await guardar_dia(db, dia, eventos)
+    resultado = await guardar_dia(db, dia, eventos)
+    try:
+        entradas = await sigeus_service.entradas_dia(dia)
+    except Exception as exc:  # noqa: BLE001 — las recogidas ya están; se reintenta otro día
+        logger.warning("sigeus_entradas_error", dia=dia.isoformat(), error=str(exc)[:200])
+        resultado["entradas_error"] = str(exc)[:200]
+        return resultado
+    resultado.update(await guardar_entradas(db, dia, entradas))
+    return resultado
 
 
 async def fuente_contenedores(db: AsyncSession) -> str | None:

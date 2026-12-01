@@ -13,9 +13,11 @@ from typing import Any
 
 from nijar_dti.config import Settings, get_settings
 from nijar_dti.connectors.sigeus import (
+    RECURSOS_ENTRADAS_NIJAR,
     RECURSOS_NIJAR,
     ClienteSigeus,
     ContenedorSigeus,
+    EntradaPlanta,
     EventoRsu,
     contenedores_desde_eventos,
     resumen_recogidas,
@@ -75,6 +77,19 @@ def recursos_configurados(settings: Settings | None = None) -> tuple[int, ...]:
 async def eventos_dia(dia: date) -> list[EventoRsu]:
     """Eventos de recogida y servicio de un día local."""
     return await _obtener_cliente().eventos_dia(dia, recursos_configurados())
+
+
+def recursos_entradas(settings: Settings | None = None) -> tuple[int, ...]:
+    """Vehículos de Plantas → Entradas: ``SIGEUS_RECURSOS`` o los del panel."""
+    s = settings or get_settings()
+    if (s.sigeus_recursos or "").strip():
+        return recursos_configurados(s)
+    return RECURSOS_ENTRADAS_NIJAR
+
+
+async def entradas_dia(dia: date) -> list[EntradaPlanta]:
+    """Descargas en planta de un día local (báscula de planta: toneladas reales)."""
+    return await _obtener_cliente().entradas_dia(dia, recursos_entradas())
 
 
 async def recogidas_dia(dia: date) -> dict[str, Any]:
