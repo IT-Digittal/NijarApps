@@ -66,6 +66,30 @@ RUTA_COMPROBAR = "Api/Session/checkAuthAsync"
 RUTA_USUARIO_ACTUAL = "api/session/user/current"
 RUTA_EVENTOS_RSU = "api/rsu/events/GetListAsync"
 RUTA_ENTRADAS_PLANTA = "api/Cmn/LandfillInputs/GetListAsync"
+RUTA_CONTENEDORES = "api/cnt/containers/GetListFilteredAsync"
+# Filtro de la rejilla R.S.U. → Elementos → Contenedores sin filtros: todos los activos.
+PARAMS_CONTENEDORES: dict[str, str] = {
+    "containerTypeId": "0",
+    "garbageId": "0",
+    "active": "true",
+    "code": "",
+    "tag": "",
+    "containerData1Id": "0",
+    "containerData2Id": "0",
+    "containerData3Id": "0",
+    "areaId": "0",
+    "provinceId": "undefined",
+    "municipalityId": "undefined",
+    "addressId": "undefined",
+    "volumetricFilter": "0",
+    "startDate": "",
+    "endDate": "",
+    "isDoor2Door": "null",
+    "isVolumetric": "false",
+    "isLock": "false",
+    "containerProperty": "",
+    "containerPropertyValue": "",
+}
 
 ZONA_HORARIA = ZoneInfo("Europe/Madrid")
 
@@ -862,6 +886,14 @@ class ClienteSigeus:
         return parsear_entradas(
             await self.post(RUTA_ENTRADAS_PLANTA, list(resource_ids), params=params)
         )
+
+    async def contenedores(self) -> Any:
+        """Respuesta cruda de la rejilla de contenedores activos (con posición).
+
+        Se parsea con ``sigeus_inventario.parsear_contenedores_api``, que descarta
+        los datos personales (``neighbour``).
+        """
+        return await self.get(RUTA_CONTENEDORES, dict(PARAMS_CONTENEDORES))
 
     async def entradas_dia(
         self, dia: date, resource_ids: list[int] | tuple[int, ...] = RECURSOS_ENTRADAS_NIJAR

@@ -224,14 +224,15 @@ _MAX_INVENTARIO_SIGEUS = 20 * 1024 * 1024
 
 @router.post(
     "/residuos/inventario",
-    summary="Importar el inventario de contenedores de siGEUS (PDF o Excel)",
+    summary="Importar el inventario de contenedores de siGEUS (PDF, Excel o JSON)",
 )
 async def residuos_importar_inventario(
     archivo: UploadFile = File(
         ...,
         description=(
-            "PDF «Inventario de contenedores · Agrupados por área» o exportación .xlsx "
-            "de la rejilla de contenedores de siGEUS"
+            "PDF «Inventario de contenedores · Agrupados por área», exportación .xlsx "
+            "de la rejilla de contenedores de siGEUS o respuesta JSON de "
+            "GetListFilteredAsync (con la posición de cada contenedor)"
         ),
     ),
     dry_run: bool = Query(False, description="Lee y valida sin guardar"),

@@ -178,8 +178,9 @@ municipio, dirección y área; las columnas vacías se detectan por contenido) y
 **rechaza el fichero si el número de filas no cuadra** con los recuentos que
 declara el informe (total y por área). La importación es idempotente:
 
-- da de alta los contenedores que faltan (sin coordenadas: la posición llega
-  con su primera recogida) y retira los de demostración;
+- da de alta los contenedores que faltan (sin coordenadas, salvo con el JSON
+  de la API: la posición llega con su primera recogida) y retira los de
+  demostración;
 - actualiza zona, fracción y dirección del resto, conservando posición, ruta
   y última recogida;
 - marca `en_inventario = False` los que ya no figuran y `en_almacen = True` los
@@ -213,12 +214,34 @@ recogida es la del compartimento del camión y puede diferir de la del
 contenedor. Informe de 01/12/2026: 1.176 contenedores activos en 46 áreas
 (708 resto, 182 vidrio, 147 papel, 134 envases y 5 sin fracción o voluminosos).
 
+**Posición de cada contenedor (API de la rejilla).** La pantalla R.S.U. →
+Elementos → Contenedores carga la rejilla con
+`GET api/cnt/containers/GetListFilteredAsync` (filtros a 0/vacío y
+`active=true`, ver `PARAMS_CONTENEDORES` en `connectors/sigeus.py`). Devuelve
+un JSON con los mismos datos que el Excel más `latitude`/`longitude` y la
+capacidad. Se carga de dos formas:
+
+- **Sin usuario técnico:** DevTools → Network → esa llamada → pestaña
+  Response → guardar como `contenedores.json` (sin copiar las cabeceras) y
+  pasarlo al mismo comando o endpoint del inventario:
+  `python -m nijar_dti.workers.importar_inventario_sigeus contenedores.json`.
+- **Con usuario técnico:** la sincronización diaria lo lee sola tras las
+  recogidas; a mano, `python -m nijar_dti.workers.sincronizar_sigeus
+  --inventario [--dry-run]`. Si la API devuelve menos del 80 % de los
+  contenedores en inventario, no importa nada (evita dar de baja por una
+  respuesta incompleta).
+
+Se descarta `neighbour` (vecino). Una posición 0/0 o fuera del término se
+ignora. Con la posición del inventario (`metadatos.posicion = "inventario"`)
+las recogidas ya no la cambian (la del evento es la del punto o del camión).
+Respuesta del 01/12/2026: 1.176 contenedores activos, todos con posición. El
+mapa del panel de Dirección pinta cada zona en el centro de sus contenedores,
+en ámbar si alguno está fuera de plazo y en rojo si lo está una cuarta parte
+o más; el gemelo digital pinta cada contenedor.
+
 ### Pendiente de capturar en el panel
 
-1. Inventario por API (listado de **Elementos → Contenedores → Inventario**),
-   para no depender de ficheros y tener coordenadas: ni el PDF ni el Excel
-   las traen.
-2. Lavados, papeleras, órdenes de trabajo y flota, si entran en el alcance.
+1. Lavados, papeleras, órdenes de trabajo y flota, si entran en el alcance.
 
 Método: DevTools → Network, filtro `api.sigeus.net`; copiar solo General,
 Payload y Response, **nunca** las cabeceras (`Authorization`).

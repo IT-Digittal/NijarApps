@@ -1,22 +1,27 @@
-"""Importa el inventario completo de contenedores de siGEUS (PDF o Excel).
+"""Importa el inventario completo de contenedores de siGEUS (PDF, Excel o JSON).
 
-En siGEUS, cualquiera de los dos:
+En siGEUS, cualquiera de los tres:
 
 - R.S.U. → Elementos → Consultas → Informes → Inventario de contenedores →
   «Agrupados por área» (filtro «Activos») → descargar el PDF.
 - R.S.U. → Elementos → Contenedores → exportar la rejilla a Excel (.xlsx) sin
   filtros. Recomendado: añade tipo, ruta, días de recogida, número, última
   recogida, último lavado y sensor volumétrico.
+- La respuesta de ``GetListFilteredAsync`` guardada desde DevTools → Network
+  (pestaña Response) en esa misma pantalla: lo mismo que el Excel más la
+  **posición** de cada contenedor. Con usuario técnico configurado, la
+  sincronización diaria la lee sola (``sincronizar_sigeus --inventario``).
 
 Uso (en producción, dentro del contenedor de la API):
 
     python -m nijar_dti.workers.importar_inventario_sigeus Inventario.pdf --dry-run
     python -m nijar_dti.workers.importar_inventario_sigeus Inventario.pdf
     python -m nijar_dti.workers.importar_inventario_sigeus grid_export.xlsx
+    python -m nijar_dti.workers.importar_inventario_sigeus contenedores.json
 
 Idempotente: volver a importar un informe más reciente da de alta los nuevos,
-actualiza el resto y marca los que ya no figuran. Las coordenadas de cada
-contenedor llegan con sus recogidas (sincronización diaria de siGEUS).
+actualiza el resto y marca los que ya no figuran. Las coordenadas solo las trae
+el JSON; con el PDF o el Excel, cada contenedor recibe la de sus recogidas.
 """
 
 from __future__ import annotations
@@ -54,7 +59,7 @@ async def ejecutar(a: argparse.Namespace) -> int:
 def main() -> None:
     configure_logging()
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    p.add_argument("fichero", help="PDF del informe o exportación .xlsx del inventario")
+    p.add_argument("fichero", help="PDF del informe, exportación .xlsx o JSON de la API")
     p.add_argument("--dry-run", action="store_true", help="lee y valida sin guardar")
     sys.exit(asyncio.run(ejecutar(p.parse_args())))
 
