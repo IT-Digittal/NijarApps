@@ -400,16 +400,28 @@ setInterval(cargarMeteo, 10 * 60 * 1000); /* Open-Meteo se refresca ~cada 15 min
 /* Avisos, noticias, agenda y eventos se piden en el idioma del tótem: el servidor
    completa con traducción automática (y caché) lo que no venga traducido de origen. */
 const RUTAS_TRADUCIBLES = /^\/(noticias|cms\/publico|tourism\/events)/;
-function conIdioma(path) {
-  if (currentLang === "es" || !RUTAS_TRADUCIBLES.test(path)) return path;
-  return path + (path.includes("?") ? "&" : "?") + "lang=" + encodeURIComponent(currentLang);
+function conIdioma(path, idioma = currentLang) {
+  if (idioma === "es" || !RUTAS_TRADUCIBLES.test(path)) return path;
+  return path + (path.includes("?") ? "&" : "?") + "lang=" + encodeURIComponent(idioma);
 }
 
 async function apiGet(path) {
-  /* no-store: el tótem no se recarga nunca; evita servir listados viejos de caché */
+  /* no-store: sin service worker, nunca listados viejos de la caché HTTP. Con él
+     (sw.js) la respuesta llega al instante de la copia del equipo y se refresca
+     en segundo plano. */
   const res = await fetch(`${API_BASE}${conIdioma(path)}`, { cache: "no-store" });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  const data = await res.json();
+  /* La copia guardada puede ser de hace horas si no hay red: los eventos ya
+     terminados no se muestran como próximos. */
+  if (/[?&]desde=/.test(path) && data && Array.isArray(data.items)) {
+    const ahora = Date.now();
+    data.items = data.items.filter((e) => {
+      const fin = Date.parse(e.fecha_fin || e.fecha_inicio || "");
+      return Number.isNaN(fin) || fin >= ahora;
+    });
+  }
+  return data;
 }
 
 let serviciosCacheTs = 0;
@@ -2346,6 +2358,7 @@ function goToIdleState() {
   }
   if (document.body.classList.contains("high-contrast")) toggleContrast();
   document.body.classList.add("idle");
+  recargarSiHayVersionNueva();
 }
 
 function resetIdle() {
@@ -2464,4 +2477,131 @@ function abrirEnlaceExterno(url) {
   document.addEventListener("click", bloquear, true);
   document.addEventListener("auxclick", bloquear, true);
   window.open = () => null;
+})();
+
+
+// ============================================================
+// SERVICE WORKER: caché local para zonas de poca cobertura (sw.js)
+// ============================================================
+/* El tótem se sirve desde la copia guardada en el equipo y los contenidos se
+   refrescan en segundo plano mientras nadie lo usa. Una versión nueva de la
+   aplicación se aplica recargando la página cuando el tótem está en reposo. */
+let swVersionNueva = false;
+
+function recargarSiHayVersionNueva() {
+  if (!swVersionNueva) return;
+  setTimeout(() => {
+    if (document.body.classList.contains("idle")) location.reload();
+  }, 3000);
+}
+
+(() => {
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+  const REFRESCO_MS = 5 * 60 * 1000;
+  const VERSION_MS = 60 * 60 * 1000;
+  /* Contenidos de la portada que se vuelven a pintar si cambian. El resto se ve
+     actualizado en la siguiente navegación. */
+  const REPINTAR = [
+    [/\/cms\/publico\/totem/, cargarAvisos],
+    [/\/gemelo\/meteo/, cargarMeteo],
+    [/\/tourism\/events\?(?=.*page_size=1(&|$))/, cargarDestacado],
+    [/\/noticias\/agenda\?(?=.*page_size=1(&|$))/, cargarDestacado],
+    [/\/noticias\?(?=.*page_size=6(&|$))/, () => { cargarNoticiaHome(); cargarFondoNoticias(); }],
+    [/\/tourism\/resources\?(?=.*page_size=200)/, cargarRecursosTodos],
+  ];
+  let ultimoRefresco = 0;
+  let ultimaPrecarga = 0;
+
+  /* Deja guardado lo que pide la navegación aunque nadie lo haya abierto aún
+     (listados de cada categoría, agenda, noticias, empresas, servicios…), para
+     que el primer toque tampoco espere a la red. De una en una. */
+  async function precargarNavegacion() {
+    if (!navigator.serviceWorker.controller) return;
+    ultimaPrecarga = Date.now();
+    const rutas = new Set([
+      "/tourism/resources?publicado=true&page_size=200",
+      `/tourism/events?publicado=true&page_size=50&desde=${desdeAhora()}`,
+      "/noticias/agenda?page_size=12",
+      "/noticias/agenda?page_size=1",
+      "/noticias?page_size=12",
+      "/publicidad/publico/totem",
+      "/gemelo/playas/banderas",
+    ]);
+    CATS.forEach((c) => (c.res || []).forEach((cat) =>
+      rutas.add(`/tourism/resources?categoria=${encodeURIComponent(cat)}&publicado=true&page_size=100`)));
+    for (const ruta of rutas) await apiGet(ruta).catch(() => null);
+    await getServicios().catch(() => null);
+    /* Portada, avisos y agenda en los otros idiomas: un visitante puede cambiar
+       de idioma sin red (las URL son las mismas que genera conIdioma). */
+    const traducibles = [
+      "/cms/publico/totem",
+      "/noticias?page_size=6",
+      "/noticias?page_size=12",
+      "/noticias/agenda?page_size=1",
+      "/noticias/agenda?page_size=12",
+      `/tourism/events?publicado=true&page_size=1&desde=${desdeAhora()}`,
+      `/tourism/events?publicado=true&page_size=50&desde=${desdeAhora()}`,
+    ];
+    for (const idioma of Object.keys(VOICE_LOCALE)) {
+      await fetch(`${API_BASE}/rutas/recomendaciones?idioma=${idioma}`).catch(() => null);
+      if (idioma === currentLang) continue;
+      for (const ruta of traducibles) {
+        await fetch(`${API_BASE}${conIdioma(ruta, idioma)}`, { cache: "no-store" }).catch(() => null);
+      }
+    }
+  }
+
+  function enviar(tipo) {
+    const sw = navigator.serviceWorker.controller;
+    if (sw) sw.postMessage({ tipo });
+  }
+
+  function refrescar(forzar = false) {
+    const enReposo = document.body.classList.contains("idle");
+    if (!forzar && !enReposo && Date.now() - ultimoRefresco < 3 * REFRESCO_MS) return;
+    ultimoRefresco = Date.now();
+    enviar("refrescar");
+  }
+
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    const m = e.data || {};
+    if (m.tipo === "nueva-version") {
+      swVersionNueva = true;
+      if (document.body.classList.contains("idle")) recargarSiHayVersionNueva();
+    } else if (m.tipo === "datos-actualizados" && typeof m.url === "string") {
+      const pendientes = new Set(REPINTAR.filter(([re]) => re.test(m.url)).map(([, fn]) => fn));
+      pendientes.forEach((fn) => { try { fn(); } catch { /* el repintado nunca rompe el tótem */ } });
+    }
+  });
+
+  async function iniciar() {
+    let reg;
+    try {
+      reg = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
+    } catch (err) {
+      console.warn("Service worker no disponible:", err);
+      return;
+    }
+    navigator.serviceWorker.startMessages();
+    await navigator.serviceWorker.ready;
+    setTimeout(() => precargarNavegacion().catch(() => null), 20 * 1000);
+    setTimeout(() => refrescar(true), 60 * 1000);
+    setInterval(() => {
+      refrescar();
+      if (document.body.classList.contains("idle") && Date.now() - ultimaPrecarga > 6 * 3600 * 1000) {
+        precargarNavegacion().catch(() => null);
+      }
+    }, REFRESCO_MS);
+    setInterval(() => {
+      reg.update().catch(() => {});
+      enviar("comprobar-version");
+    }, VERSION_MS);
+    window.addEventListener("online", () => {
+      refrescar(true);
+      enviar("comprobar-version");
+    });
+  }
+
+  if (document.readyState === "complete") iniciar();
+  else window.addEventListener("load", iniciar, { once: true });
 })();
