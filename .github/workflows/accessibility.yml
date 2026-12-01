@@ -47,10 +47,16 @@ jobs:
     name: Auditoría WCAG 2.1 AA
     runs-on: ubuntu-22.04
     timeout-minutes: 20
+    env:
+      DATABASE_URL: postgresql+asyncpg://nijar:nijar@localhost:5432/nijar_dti
+      REDIS_URL: redis://localhost:6379/0
+      APP_ENV: development
+      # Clave solo para arrancar la API de prueba del job (no es un secreto real)
+      SECRET_KEY: ci-auditoria-accesibilidad-no-es-un-secreto
 
     services:
       postgres:
-        image: postgres:16
+        image: postgis/postgis:16-3.4   # las migraciones usan PostGIS
         env:
           POSTGRES_USER: nijar
           POSTGRES_PASSWORD: nijar
@@ -75,16 +81,16 @@ jobs:
       - name: Checkout código
         uses: actions/checkout@v4
 
-      - name: Configurar Python 3.12
+      - name: Configurar Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.11'
           cache: 'pip'
 
-      - name: Configurar Node.js 20
+      - name: Configurar Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'   # lighthouse 13 exige Node >= 22.19
           cache: 'npm'
           cache-dependency-path: scripts/package-lock.json
 
@@ -94,31 +100,23 @@ jobs:
           pip install -e .[dev]
 
       - name: Aplicar migraciones de BBDD
-        env:
-          DATABASE_URL: postgresql+asyncpg://nijar:nijar@localhost:5432/nijar_dti
-          REDIS_URL: redis://localhost:6379/0
         run: alembic upgrade head
 
-      - name: Cargar seed mínimo (necesario para que los frontales tengan datos)
-        env:
-          DATABASE_URL: postgresql+asyncpg://nijar:nijar@localhost:5432/nijar_dti
-        run: python -m nijar_dti.scripts.seed_minimal || true
+      - name: Cargar datos de ejemplo (los frontales necesitan contenido)
+        run: python -m nijar_dti.data.seed_loader
 
       - name: Arrancar API en background
-        env:
-          DATABASE_URL: postgresql+asyncpg://nijar:nijar@localhost:5432/nijar_dti
-          REDIS_URL: redis://localhost:6379/0
-          NIJAR_DTI_ENV: ci
         run: |
-          uvicorn nijar_dti.main:app --host 0.0.0.0 --port 8000 &
+          uvicorn nijar_dti.main:app --host 0.0.0.0 --port 8000 > api.log 2>&1 &
           echo "API_PID=$!" >> $GITHUB_ENV
-          # Esperar a que la API responda (max 60s)
+          # Esperar a que la API responda (max 60s); si no arranca, el job falla
           for i in {1..60}; do
-            if curl -fsS http://localhost:8000/health 2>/dev/null; then
-              echo "API arrancada"; break
+            if curl -fsS http://localhost:8000/api/v1/health >/dev/null 2>&1; then
+              echo "API arrancada"; exit 0
             fi
             sleep 1
           done
+          echo "La API no ha arrancado en 60 s"; cat api.log; exit 1
 
       - name: Instalar dependencias del script de auditoría
         working-directory: scripts
@@ -143,7 +141,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: accessibility-audit-${{ github.run_number }}
-          path: reports/accessibility/
+          path: scripts/reports/accessibility/
           retention-days: 30
 
       - name: Comentar resultados en el PR
@@ -154,7 +152,7 @@ jobs:
             const fs = require('fs');
             const path = require('path');
             const today = new Date().toISOString().slice(0, 10);
-            const reportDir = `reports/accessibility/audit-${today}`;
+            const reportDir = `scripts/reports/accessibility/audit-${today}`;
             const findingsPath = `${reportDir}/findings.json`;
             if (!fs.existsSync(findingsPath)) {
               return;

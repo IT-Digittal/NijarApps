@@ -92,21 +92,12 @@ const PAGES = [
     description: 'Tótem con tamaño de texto aumentado (clase body.text-lg-mode).',
   },
   {
-    id: 'dashboard-home',
-    name: 'Dashboard — pestaña Resumen',
+    id: 'dashboard-acceso',
+    name: 'Dashboard — acceso',
     url: `${BASE_URL}/dashboard`,
     front: 'dashboard',
-    waitFor: '[data-tab="overview"]',
-    description: 'Dashboard administrativo en la pestaña por defecto (Resumen).',
-  },
-  {
-    id: 'dashboard-environment',
-    name: 'Dashboard — pestaña Ambiental',
-    url: `${BASE_URL}/dashboard`,
-    front: 'dashboard',
-    waitFor: '[data-tab="environment"]',
-    actions: [{ type: 'click', selector: '[data-tab="environment"]' }],
-    description: 'Dashboard en la pestaña Ambiental con KPIs de los sensores Smart Office.',
+    waitFor: '#live-login-form',
+    description: 'Pantalla de acceso del dashboard (sin sesión; las vistas internas requieren login).',
   },
 ];
 
