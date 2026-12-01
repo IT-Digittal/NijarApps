@@ -97,6 +97,7 @@ def _obtener_cliente() -> ClienteThingsBoard:
             s.thingsboard_usuario,
             s.thingsboard_password,
             s.thingsboard_timeout_seconds,
+            s.thingsboard_pausa_tras_fallo_seconds,
         )
     return _cliente
 
