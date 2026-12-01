@@ -114,6 +114,7 @@ recogidas del día anterior:
   vez se retiran los 684 de demostración (`RSU-xxxx`); el inventario se
   completa a medida que se recoge cada contenedor. Sincronizar un día antiguo
   no pisa datos más recientes y repetir un día no duplica nada.
+- **Descargas en planta** del mismo día (ver «Toneladas reales» más abajo).
 - **Registros** de la vertical (resumen del día y aviso de calidad del dato) y
   FD-116 pasa a `operativa` con la primera lectura.
 
@@ -127,16 +128,76 @@ en el mapa) y deja de marcarse como demostración.
 | Manual | `python -m nijar_dti.workers.sincronizar_sigeus [--dia AAAA-MM-DD \| --desde AAAA-MM-DD] [--dry-run]` |
 | API | `GET /api/v1/verticales/residuos/recogidas?desde&hasta` · `POST /verticales/residuos/recogidas/sincronizar?dia=` (administrador TIC / analista) |
 
-**Toneladas:** las pesadas en ruta de siGEUS son parciales (la mayoría de los
-levantamientos pesan 0), así que **no** se suman como toneladas recogidas. El
-total mensual real saldrá de las **descargas en planta/vertedero**: falta
-capturar ese endpoint.
+### Toneladas reales: descargas en planta (Plantas → Entradas)
+
+Las pesadas en ruta de siGEUS son parciales (la mayoría de los levantamientos
+pesan 0), así que **no** se suman como toneladas. El dato real es la **báscula
+de la planta** de destino, que el panel muestra en *Plantas → Entradas*
+(`rsu-ctrl/landfills/inputs`):
+
+- `POST api/Cmn/LandfillInputs/GetListAsync?dateFrom=…Z&dateTo=…Z&garbageId=undefined&landfillId=undefined`
+  con la lista de vehículos como cuerpo (`RECURSOS_ENTRADAS_NIJAR`, 24 ids; o
+  `SIGEUS_RECURSOS`). El filtro de fechas va sobre el **fin de la descarga**
+  (`endDate`, hora local): el día de una entrada es el de su descarga.
+- Por descarga: planta (Transferencia de Níjar, Recicab en Benahadux, UTE
+  Poniente en Gádor…), residuo y código LER, `weight` = **kg en planta**,
+  `pickupsWeight`/`pickupsNumber` (pesadas y levantamientos de la ruta) y
+  desviación. `staffResource` (conductor) **se descarta**.
+
+En la sincronización diaria, tras las recogidas, `guardar_entradas()` guarda:
+
+- **`residuos_entradas_planta`** (migración `022`): una fila por descarga
+  (id de siGEUS único, matrícula, fracción, planta, kg en planta y en ruta,
+  ruta, desviación). Repetir un día lo sustituye.
+- En **`residuos_recogidas_diarias`**: `kg_planta`, `descargas_planta` y en
+  `detalle.planta` el desglose por fracción, planta y vehículo (`kg_planta`
+  `NULL` = día aún no leído). Resincronizar las recogidas lo conserva.
+- Un registro `descarga_planta` con las toneladas del día.
+
+Cada mes cerrado con **todos** sus días leídos, el capturador `residuos` de
+`metricas_historicas_service` guarda `residuos.toneladas` (`origen="sigeus"`),
+que sustituye al punto de ejemplo del histórico. El panel de Dirección muestra
+las toneladas a planta de cada día, por fracción (7 días) y el KPI del último
+día. El verificador incluye las descargas del día anterior.
+
+### Inventario completo de contenedores (informe PDF)
+
+Mientras no hay acceso por API al inventario, se carga desde el informe del
+propio panel: **R.S.U. → Elementos → Consultas → Informes → Inventario de
+contenedores → «Agrupados por área»** (filtro «Activos») → PDF.
+
+```bash
+python -m nijar_dti.workers.importar_inventario_sigeus Inventario.pdf --dry-run
+python -m nijar_dti.workers.importar_inventario_sigeus Inventario.pdf
+# o por API (administrador TIC / analista):
+# POST /api/v1/verticales/residuos/inventario  (multipart «archivo», ?dry_run=true)
+```
+
+`connectors/sigeus_inventario.py` lee el texto del PDF (código, tag, residuo,
+municipio, dirección y área; las columnas vacías se detectan por contenido) y
+**rechaza el fichero si el número de filas no cuadra** con los recuentos que
+declara el informe (total y por área). La importación es idempotente:
+
+- da de alta los contenedores que faltan (sin coordenadas: la posición llega
+  con su primera recogida) y retira los de demostración;
+- actualiza zona, fracción y dirección del resto, conservando posición, ruta
+  y última recogida;
+- marca `en_inventario = False` los que ya no figuran y `en_almacen = True` los
+  del área «STOCK EN BASE»; ninguno de los dos cuenta como contenedor en
+  servicio en el panel.
+
+El inventario manda en fracción, zona y dirección: la fracción de un evento de
+recogida es la del compartimento del camión y puede diferir de la del
+contenedor. Informe de 01/12/2026: 1.176 contenedores activos en 46 áreas
+(708 resto, 182 vidrio, 147 papel, 134 envases y 5 sin fracción o voluminosos).
 
 ### Pendiente de capturar en el panel
 
-1. Descargas en planta/vertedero (toneladas reales por fracción).
-2. Listado completo de contenedores (para tener el inventario el primer día).
-3. Lavados, papeleras, órdenes de trabajo y flota, si entran en el alcance.
+1. Inventario por API (listado de **Elementos → Contenedores → Inventario**),
+   para sustituir el PDF y tener coordenadas. La exportación a Excel de esa
+   rejilla trae tipo de contenedor, rutas, número de portal y fechas de última
+   recogida y lavado, pero **no** coordenadas.
+2. Lavados, papeleras, órdenes de trabajo y flota, si entran en el alcance.
 
 Método: DevTools → Network, filtro `api.sigeus.net`; copiar solo General,
 Payload y Response, **nunca** las cabeceras (`Authorization`).

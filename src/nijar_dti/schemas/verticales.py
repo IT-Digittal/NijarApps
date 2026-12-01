@@ -169,6 +169,8 @@ class RecogidaDiariaOut(BaseModel):
     vehiculos: int
     detalle: dict | None = None
     origen: str
+    kg_planta: float | None = None  # báscula de planta (toneladas reales × 1000)
+    descargas_planta: int | None = None
 
 
 # ----------------------------------------------------------------- MOVILIDAD

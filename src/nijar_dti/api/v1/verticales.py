@@ -219,6 +219,41 @@ async def residuos_sincronizar(
     return resultado
 
 
+_MAX_INVENTARIO_SIGEUS = 20 * 1024 * 1024
+
+
+@router.post(
+    "/residuos/inventario",
+    summary="Importar el informe de inventario de contenedores de siGEUS (PDF)",
+)
+async def residuos_importar_inventario(
+    archivo: UploadFile = File(
+        ..., description="PDF «Inventario de contenedores · Agrupados por área» de siGEUS"
+    ),
+    dry_run: bool = Query(False, description="Lee y valida sin guardar"),
+    db: AsyncSession = Depends(get_db),
+    user: CurrentUser = Depends(_sincronizar_residuos),
+) -> dict:
+    """Carga el inventario completo de contenedores (idempotente)."""
+    from nijar_dti.connectors.sigeus_inventario import (
+        InventarioSigeusError,
+        leer_pdf_inventario,
+    )
+
+    contenido = await archivo.read(_MAX_INVENTARIO_SIGEUS + 1)
+    if len(contenido) > _MAX_INVENTARIO_SIGEUS:
+        raise HTTPException(413, "El fichero supera los 20 MB")
+    try:
+        inventario = leer_pdf_inventario(contenido)
+    except InventarioSigeusError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if dry_run:
+        return {"dry_run": True, **inventario.resumen()}
+    resultado = await residuos_sigeus_service.importar_inventario(db, inventario)
+    await db.commit()
+    return resultado
+
+
 # --------------------------------------------------------------- MOVILIDAD
 @router.get(
     "/movilidad/overview",

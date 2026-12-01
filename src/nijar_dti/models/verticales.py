@@ -6,11 +6,11 @@ Cada vertical reutiliza el mismo modelo troncal de la plataforma DTI
 definen los activos mínimos de cada vertical que alimentan sus KPIs.
 """
 
-from datetime import date
+from datetime import date, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Date, Index, Numeric, String
+from sqlalchemy import JSON, Date, DateTime, Index, Numeric, String
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -105,6 +105,39 @@ class RecogidaDiariaResiduos(Base, TimestampMixin):
     # por_asociacion y vehiculos (matrícula, tipo, recogidas, kg, inicio, fin).
     detalle: Mapped[dict | None] = mapped_column(JSON, default=None)
     origen: Mapped[str] = mapped_column(String(20), default="sigeus")
+    # Báscula de planta (Plantas → Entradas): None mientras ese día no se ha leído.
+    kg_planta: Mapped[float | None] = mapped_column(Numeric(12, 1), default=None)
+    descargas_planta: Mapped[int | None] = mapped_column(default=None)
+
+
+class EntradaPlantaResiduos(Base, TimestampMixin):
+    """Descarga de un camión en planta de tratamiento o transferencia (siGEUS).
+
+    El peso es el de la báscula de la planta: es el dato real de toneladas. Sin
+    datos personales (el conductor no se guarda).
+    """
+
+    __tablename__ = "residuos_entradas_planta"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default_factory=uuid4, init=False
+    )
+    sigeus_id: Mapped[int] = mapped_column(unique=True, index=True)
+    fecha: Mapped[date] = mapped_column(Date, index=True)  # día local de la descarga
+    descarga: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    inicio: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    vehiculo_id: Mapped[int | None] = mapped_column(default=None)
+    matricula: Mapped[str] = mapped_column(String(30), default="")
+    tipo_vehiculo: Mapped[str] = mapped_column(String(60), default="")
+    fraccion: Mapped[str | None] = mapped_column(String(20), default=None, index=True)
+    residuo: Mapped[str] = mapped_column(String(80), default="")
+    ler: Mapped[str] = mapped_column(String(20), default="")
+    planta: Mapped[str] = mapped_column(String(120), default="")
+    kg_planta: Mapped[float] = mapped_column(Numeric(12, 1), default=0)
+    kg_ruta: Mapped[float] = mapped_column(Numeric(12, 1), default=0)
+    levantamientos: Mapped[int] = mapped_column(default=0)
+    ruta: Mapped[str] = mapped_column(String(120), default="")
+    desviacion_pct: Mapped[float | None] = mapped_column(Numeric(8, 2), default=None)
 
 
 # ---------------------------------------------------------------- MOVILIDAD

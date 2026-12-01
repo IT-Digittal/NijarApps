@@ -35,12 +35,12 @@ class TestPeriodos:
         assert not mh.mes_completo(27, 30)
 
     def test_origen_real(self):
-        assert mh.es_real("datadis")
+        assert mh.es_real("datadis") and mh.es_real("sigeus")
         assert not mh.es_real("ejemplo")
         assert not mh.es_real(None)
 
     def test_registro_de_capturadores(self):
-        assert set(mh.CAPTURADORES) == {"energia", "alumbrado"}
+        assert set(mh.CAPTURADORES) == {"energia", "alumbrado", "residuos"}
 
 
 def _serie(origenes: list[str]) -> dp.SerieHist:

@@ -16,7 +16,7 @@ import asyncio
 import sys
 from datetime import date, timedelta
 
-from nijar_dti.connectors.sigeus import SigeusError, SigeusRequiere2FAError
+from nijar_dti.connectors.sigeus import SigeusError, SigeusRequiere2FAError, resumen_entradas
 from nijar_dti.services import sigeus_service as svc
 
 OK = "\033[92m✔\033[0m"
@@ -86,6 +86,24 @@ async def _run() -> int:
             )
     else:
         _linea(WARN, f"Sin recogidas el {ayer:%d/%m/%Y}", f"{r['eventos']} eventos de servicio")
+
+    try:
+        entradas = await svc.entradas_dia(ayer)
+    except SigeusError as e:
+        _linea(WARN, "No se pueden leer las entradas en planta", str(e))
+    else:
+        re_ = resumen_entradas(entradas)
+        if re_["descargas"]:
+            fr = ", ".join(
+                f"{k} {v / 1000:.1f} t" for k, v in sorted(re_["kg_por_fraccion"].items())
+            )
+            _linea(
+                OK,
+                f"Descargas en planta del {ayer:%d/%m/%Y}",
+                f"{re_['descargas']} viajes · {re_['kg_planta'] / 1000:.1f} t ({fr})",
+            )
+        else:
+            _linea(WARN, f"Sin descargas en planta el {ayer:%d/%m/%Y}")
 
     print()
     print("Resultado: TODO OK. Acceso a siGEUS operativo y recogidas legibles.\n")
