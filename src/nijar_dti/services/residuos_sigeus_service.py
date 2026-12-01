@@ -22,6 +22,7 @@ Manual / histórico: ``python -m nijar_dti.workers.sincronizar_sigeus``.
 from __future__ import annotations
 
 import asyncio
+import re
 import unicodedata
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -36,10 +37,16 @@ from nijar_dti.connectors.sigeus import (
     contenedores_desde_eventos,
     resumen_recogidas,
 )
+from nijar_dti.connectors.sigeus_inventario import ContenedorInventario, InventarioSigeus
 from nijar_dti.core.logging import get_logger
 from nijar_dti.models.fuente_dato import FuenteDato
 from nijar_dti.models.registro_vertical import RegistroVertical
-from nijar_dti.models.verticales import Contenedor, RecogidaDiariaResiduos
+from nijar_dti.models.verticales import (
+    Contenedor,
+    EstadoVertical,
+    FraccionResiduo,
+    RecogidaDiariaResiduos,
+)
 from nijar_dti.services import registros_service
 from nijar_dti.services.inventario_alumbrado_service import nombre_zona, slug_zona
 
@@ -78,7 +85,9 @@ def zona_de_area(area: str) -> tuple[str, str]:
         return "sin-zona", "Sin zona"
     if clave in _ZONAS_CONOCIDAS:
         return _ZONAS_CONOCIDAS[clave]
-    return slug_zona(clave), nombre_zona(clave)
+    # «POLIGONO S-OLALLA» → «Polígono S-Olalla»
+    nombre = re.sub(r"-(\w)", lambda m: "-" + m.group(1).upper(), nombre_zona(clave))
+    return slug_zona(clave), nombre
 
 
 # ------------------------------------------------------------ conversión -----
@@ -194,6 +203,16 @@ async def guardar_dia(db: AsyncSession, dia: date, eventos: list[EventoRsu]) -> 
             anterior = _fecha_meta((previo.metadatos or {}).get("ultima_recogida"))
             if anterior and c.ultima_recogida and c.ultima_recogida < anterior:
                 continue
+            meta_previa = previo.metadatos if isinstance(previo.metadatos, dict) else {}
+            nuevos_meta = valores_c["metadatos"]
+            if meta_previa.get("en_inventario") is not None:
+                # El inventario manda en fracción, zona y dirección: la fracción del
+                # evento es la del compartimento del camión (p. ej. envases → papel).
+                valores_c["fraccion"] = previo.fraccion
+                valores_c["zona_id"] = previo.zona_id
+                for clave in ("direccion", "zona_nombre", "zona_sigeus", "fraccion_desconocida"):
+                    nuevos_meta.pop(clave, None)
+            valores_c["metadatos"] = {**meta_previa, **nuevos_meta}
             for clave, valor in valores_c.items():
                 setattr(previo, clave, valor)
             actualizados += 1
@@ -251,6 +270,108 @@ async def guardar_dia(db: AsyncSession, dia: date, eventos: list[EventoRsu]) -> 
         "contenedores_nuevos": nuevos,
         "contenedores_actualizados": actualizados,
         "demo_retirados": retirados_demo,
+    }
+
+
+ZONA_ALMACEN = "STOCK EN BASE"  # área de siGEUS de los contenedores retirados en base
+
+
+def metadatos_inventario(c: ContenedorInventario) -> dict[str, Any]:
+    """Datos del informe de inventario que se guardan en ``Contenedor.metadatos``."""
+    _zona_id, zona_nombre = zona_de_area(c.area)
+    return {
+        "fuente": FUENTE,
+        "en_inventario": True,
+        "en_almacen": _norm(c.area) == ZONA_ALMACEN,
+        "tag": c.tag,
+        "residuo": c.residuo,
+        "fraccion_desconocida": c.fraccion is None,
+        "municipio": c.municipio,
+        "direccion": c.direccion,
+        "zona_nombre": zona_nombre,
+        "zona_sigeus": c.area,
+    }
+
+
+async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[str, Any]:
+    """Carga el inventario completo del informe de siGEUS. Idempotente.
+
+    Crea los contenedores que faltan (sin coordenadas: la posición llega con su
+    primera recogida), actualiza zona, fracción y datos del resto conservando
+    posición, ruta y última recogida, retira los de demostración y marca como
+    ``en_inventario = False`` los reales que ya no aparecen (dados de baja).
+    """
+    borrado = await db.execute(delete(Contenedor).where(Contenedor.codigo.like(f"{PREFIJO_DEMO}%")))
+    retirados_demo = int(getattr(borrado, "rowcount", 0) or 0)
+    reales = {
+        c.codigo: c
+        for c in (
+            await db.execute(
+                select(Contenedor).where(Contenedor.metadatos["fuente"].as_string() == FUENTE)
+            )
+        ).scalars()
+    }
+    nuevos = actualizados = 0
+    vistos: set[str] = set()
+    for c in inv.contenedores:
+        codigo = c.codigo[:20]
+        if codigo in vistos:
+            continue
+        vistos.add(codigo)
+        zona_id, _ = zona_de_area(c.area)
+        meta = metadatos_inventario(c)
+        previo = reales.get(codigo)
+        if previo is None:
+            db.add(
+                Contenedor(
+                    codigo=codigo,
+                    zona_id=zona_id[:40],
+                    fraccion=FraccionResiduo(c.fraccion or "resto"),
+                    tiene_sensor=False,
+                    llenado_pct=None,
+                    ruta=None,
+                    estado=EstadoVertical.OPERATIVO,
+                    latitud=None,
+                    longitud=None,
+                    metadatos=meta,
+                )
+            )
+            nuevos += 1
+            continue
+        previo.zona_id = zona_id[:40]
+        if c.fraccion:
+            previo.fraccion = FraccionResiduo(c.fraccion)
+        meta_previa = previo.metadatos if isinstance(previo.metadatos, dict) else {}
+        previo.metadatos = {**meta_previa, **meta}
+        actualizados += 1
+    de_baja = 0
+    for codigo, previo in reales.items():
+        if codigo in vistos:
+            continue
+        meta_previa = previo.metadatos if isinstance(previo.metadatos, dict) else {}
+        if meta_previa.get("en_inventario") is not False:
+            previo.metadatos = {**meta_previa, "en_inventario": False}
+            de_baja += 1
+    resumen = inv.resumen()
+    await registros_service.registrar_seguro(
+        db,
+        "residuos",
+        "inventario",
+        f"Inventario de siGEUS cargado: {len(vistos)} contenedores activos "
+        f"({nuevos} nuevos, {actualizados} actualizados, {de_baja} ya no figuran)",
+        origen=FUENTE,
+        datos={"por_fraccion": resumen["por_fraccion"], "areas": resumen["areas"]},
+    )
+    await db.flush()
+    return {
+        "contenedores": len(vistos),
+        "nuevos": nuevos,
+        "actualizados": actualizados,
+        "ya_no_figuran": de_baja,
+        "demo_retirados": retirados_demo,
+        "por_fraccion": resumen["por_fraccion"],
+        "areas": resumen["areas"],
+        "avisos": resumen["avisos"],
     }
 
 

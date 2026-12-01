@@ -1,0 +1,243 @@
+"""Lectura del informe «Inventario de contenedores · Agrupados por área» de siGEUS.
+
+El panel de siGEUS (R.S.U. → Elementos → Consultas → Informes → Inventario de
+contenedores → Agrupados por área) genera un PDF con todos los contenedores
+activos: una cabecera ``ÁREA: <nombre>`` con su recuento, dentro de ella una
+cabecera ``RESIDUO: <fracción>`` y una fila por contenedor con *Código*, *Tag*,
+*Residuo*, *Municipio* y *Dirección* (esta última puede faltar). La portada
+trae el total de contenedores, áreas y residuos.
+
+Este módulo extrae esas filas del texto del PDF (``pypdf``) y comprueba los
+recuentos que declara el propio informe, para no cargar un inventario a medias
+si cambia el formato. No trae coordenadas: la posición de cada contenedor
+llega con sus recogidas (``api/rsu/events``).
+"""
+
+from __future__ import annotations
+
+import io
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from nijar_dti.connectors.sigeus import fraccion_de
+
+_RE_AREA = re.compile(r"^\s*ÁREA:\s*(.*?)\s*$")
+_RE_RESIDUO = re.compile(r"^\s*RESIDUO:\s*(.*?)\s*$")
+_RE_RECUENTO = re.compile(r"^\s*(\d+)\s+Contenedores\s*$")
+_RE_CODIGO = re.compile(r"^[0-9A-F]{10,20}$")
+_RE_PAGINA = re.compile(r"^\s*Página \d+ de \d+\s*$")
+_RE_FECHA = re.compile(r"^\d{2}/\d{2}/\d{4}$")
+# Una dirección empieza por un tipo de vía o una carretera; un municipio no.
+_RE_VIA = re.compile(
+    r"^(Calle|C/|Camino|Avenida|Avda|Carretera|Ctra|Barrio|Plaza|Paseo|Autovía|Paraje|"
+    r"Cortijo|Urbanización|Ronda|Travesía|Rambla|Lugar|Diseminado|Polígono|Callejón|"
+    r"Pasaje|Glorieta|Partido|Cuesta|Senda|Vereda|Cañada|Puerto|Playa|"
+    r"[A-Z]{1,3}-\d)",
+    re.IGNORECASE,
+)
+_CABECERAS = {"Código", "Tag", "Residuo", "Municipio", "Dirección"}
+# Texto fijo del pie y la cabecera de cada página del informe.
+_RUIDO = {
+    "si",
+    "GEUS",
+    "s",
+    "istema",
+    "i",
+    "ntegral de",
+    "G",
+    "estión del",
+    "E",
+    "spacio",
+    "U",
+    "rbano",
+    "S",
+    "ostenible",
+    "Configure aquí un texto informativo",
+    "Configure aquí un segundo texto informativo",
+    "Inventario de contenedores",
+    "Agrupados por área",
+    "Fecha de generación",
+    "Filtros aplicados",
+    "Activos",
+    "Contenedores",
+    "Áreas",
+    "Residuos",
+}
+
+
+class InventarioSigeusError(ValueError):
+    """El fichero no es el informe esperado o sus recuentos no cuadran."""
+
+
+@dataclass(frozen=True)
+class ContenedorInventario:
+    codigo: str
+    tag: str
+    residuo: str
+    fraccion: str | None
+    municipio: str
+    direccion: str
+    area: str
+
+
+@dataclass
+class InventarioSigeus:
+    contenedores: list[ContenedorInventario] = field(default_factory=list)
+    total_declarado: int | None = None
+    recuento_por_area: dict[str, int] = field(default_factory=dict)
+    avisos: list[str] = field(default_factory=list)
+
+    def resumen(self) -> dict[str, Any]:
+        por_fraccion: dict[str, int] = {}
+        for c in self.contenedores:
+            clave = c.fraccion or "desconocida"
+            por_fraccion[clave] = por_fraccion.get(clave, 0) + 1
+        return {
+            "contenedores": len(self.contenedores),
+            "total_declarado": self.total_declarado,
+            "areas": len(self.recuento_por_area),
+            "por_fraccion": dict(sorted(por_fraccion.items(), key=lambda kv: -kv[1])),
+            "avisos": self.avisos,
+        }
+
+
+def _lineas(textos: list[str]) -> list[str]:
+    salida: list[str] = []
+    for texto in textos:
+        for linea in texto.splitlines():
+            limpia = " ".join(linea.split())
+            if (
+                not limpia
+                or limpia in _RUIDO
+                or _RE_PAGINA.match(limpia)
+                or _RE_FECHA.match(limpia)
+            ):
+                continue
+            salida.append(limpia)
+    return salida
+
+
+def _es_municipio(linea: str) -> bool:
+    return bool(linea) and not _RE_VIA.match(linea) and not any(ch.isdigit() for ch in linea)
+
+
+def _total_portada(lineas: list[str]) -> int | None:
+    """Total de contenedores de la portada: el número que precede a «Contenedores»."""
+    # En la portada el número aparece solo en una línea (p. ej. «1176»); se toma
+    # el mayor entero suelto, que es el total (áreas y residuos son menores).
+    numeros = [int(x) for x in lineas[:400] if x.isdigit() and len(x) <= 6]
+    return max(numeros) if numeros else None
+
+
+def parsear_inventario(textos: list[str]) -> InventarioSigeus:
+    """Contenedores del informe a partir del texto de cada página.
+
+    Lanza ``InventarioSigeusError`` si no hay ninguna fila o si el número de
+    filas leídas no coincide con los recuentos que declara el informe.
+    """
+    crudas = [" ".join(linea.split()) for t in textos for linea in t.splitlines()]
+    if not any(_RE_AREA.match(x) for x in crudas):
+        raise InventarioSigeusError(
+            "No parece el informe «Inventario de contenedores · Agrupados por área» de siGEUS"
+        )
+    inv = InventarioSigeus(total_declarado=_total_portada(crudas))
+    lineas = _lineas(textos)
+    area = ""
+    residuo_actual = ""
+    esperado_area: dict[str, int] = {}
+    pendiente_recuento_area = False
+
+    def _es_corte(sig: str) -> bool:
+        return bool(
+            _RE_CODIGO.match(sig)
+            or _RE_AREA.match(sig)
+            or _RE_RESIDUO.match(sig)
+            or _RE_RECUENTO.match(sig)
+            or sig in _CABECERAS
+            or (sig.isdigit() and len(sig) <= 6)  # totales de la portada
+        )
+
+    i = 0
+    while i < len(lineas):
+        linea = lineas[i]
+        if m := _RE_AREA.match(linea):
+            area = m.group(1)
+            pendiente_recuento_area = True
+            i += 1
+            continue
+        if m := _RE_RECUENTO.match(linea):
+            if pendiente_recuento_area:
+                esperado_area[area] = int(m.group(1))
+                pendiente_recuento_area = False
+            i += 1
+            continue
+        if m := _RE_RESIDUO.match(linea):
+            residuo_actual = m.group(1)
+            i += 1
+            continue
+        if linea in _CABECERAS or (linea.isdigit() and len(linea) <= 6):
+            i += 1
+            continue
+        # Fila: código, tag y, si están, residuo, municipio y dirección. Las
+        # columnas vacías no producen línea, así que se identifican por contenido.
+        if _RE_CODIGO.match(linea) and i + 1 < len(lineas) and _RE_CODIGO.match(lineas[i + 1]):
+            codigo, tag = lineas[i], lineas[i + 1]
+            j = i + 2
+            resto: list[str] = []
+            while j < len(lineas) and not _es_corte(lineas[j]):
+                resto.append(lineas[j])
+                j += 1
+            residuo = ""
+            if resto and resto[0] == residuo_actual:
+                residuo = resto.pop(0)
+            municipio = resto.pop(0) if resto and _es_municipio(resto[0]) else ""
+            inv.contenedores.append(
+                ContenedorInventario(
+                    codigo=codigo,
+                    tag=tag,
+                    residuo=residuo,
+                    fraccion=fraccion_de(0, residuo or residuo_actual),
+                    municipio=municipio,
+                    direccion=" ".join(resto),
+                    area=area,
+                )
+            )
+            inv.recuento_por_area[area] = inv.recuento_por_area.get(area, 0) + 1
+            i = j
+            continue
+        inv.avisos.append(f"Línea no reconocida: {linea[:80]}")
+        i += 1
+
+    if not inv.contenedores:
+        raise InventarioSigeusError("El informe no contiene contenedores")
+    descuadres = [
+        f"{a or 'sin área'}: {esperado_area[a]} declarados, "
+        f"{inv.recuento_por_area.get(a, 0)} leídos"
+        for a in esperado_area
+        if esperado_area[a] != inv.recuento_por_area.get(a, 0)
+    ]
+    if descuadres:
+        raise InventarioSigeusError("Los recuentos no cuadran: " + "; ".join(descuadres[:5]))
+    if inv.total_declarado is not None and inv.total_declarado != len(inv.contenedores):
+        raise InventarioSigeusError(
+            f"El informe declara {inv.total_declarado} contenedores y se han leído "
+            f"{len(inv.contenedores)}"
+        )
+    codigos = [c.codigo for c in inv.contenedores]
+    if len(set(codigos)) != len(codigos):
+        inv.avisos.append("Hay códigos repetidos en el informe")
+    return inv
+
+
+def leer_pdf_inventario(contenido: bytes) -> InventarioSigeus:
+    """Lee el PDF del informe y devuelve su inventario validado."""
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+
+    try:
+        lector = PdfReader(io.BytesIO(contenido))
+        textos = [p.extract_text() or "" for p in lector.pages]
+    except (PdfReadError, ValueError, KeyError) as exc:
+        raise InventarioSigeusError(f"No se puede leer el PDF: {exc}") from exc
+    return parsear_inventario(textos)

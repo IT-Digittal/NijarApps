@@ -43,7 +43,7 @@ class TestZonas:
 
     def test_zonas_nuevas_con_slug(self):
         assert zona_de_area("SAN ISIDRO") == ("san-isidro", "San Isidro")
-        assert zona_de_area("POLIGONO S-OLALLA")[0] == "poligono-s-olalla"
+        assert zona_de_area("POLIGONO S-OLALLA") == ("poligono-s-olalla", "Polígono S-Olalla")
         assert zona_de_area("") == ("sin-zona", "Sin zona")
 
 
@@ -120,7 +120,11 @@ class TestPanel:
 
     def _contenedor(self, zona: str, lat: float, lon: float):
         return SimpleNamespace(
-            zona_id=zona, latitud=lat, longitud=lon, metadatos={"zona_nombre": "San Isidro"}
+            zona_id=zona,
+            latitud=lat,
+            longitud=lon,
+            fraccion="resto",
+            metadatos={"zona_nombre": "San Isidro"},
         )
 
     def test_panel_con_datos_reales(self):
@@ -140,6 +144,23 @@ class TestPanel:
         assert titulos["Recogidas por fracción"].items[0]["nombre"] == "Resto"
         mapa = titulos["Contenedores del inventario por zona"]
         assert mapa.items[0]["nombre"] == "San Isidro" and mapa.items[0]["lat"] == 36.915
+        assert mapa.items[0]["texto"] == "2 contenedores"
+        assert mapa.pie.startswith("2 de 2 contenedores con posición")
+        sin_pos = SimpleNamespace(
+            zona_id="x",
+            latitud=None,
+            longitud=None,
+            fraccion="resto",
+            metadatos={"fraccion_desconocida": True},
+        )
+        panel2 = componer_panel_residuos_sigeus(
+            o, _semaforo_residuos(o), dias, [*cont, sin_pos], {}, []
+        )
+        inventario = {b.titulo: b for b in panel2.bloques}["Contenedores en servicio por fracción"]
+        assert [(i["nombre"], i["valor"]) for i in inventario.items] == [
+            ("Resto", 2),
+            ("Sin fracción", 1),
+        ]
         kpis = {k.etiqueta: k for k in panel.kpis}
         assert kpis["Contenedores vaciados"].valor == "245"
         assert kpis["Lecturas a revisar"].valor == "2"

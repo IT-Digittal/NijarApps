@@ -130,9 +130,10 @@ recogida, recogidas por fracción, lavados, papeleras, órdenes de trabajo y
 flota). Hecho: login contra `api.sigeus.net` siguiendo el flujo del panel,
 lectura de los eventos de recogida (`api/rsu/events/GetListAsync`) y volcado
 diario a la vertical Residuos (recogidas por día, contenedores reales,
-registros y panel de Dirección). Falta el **usuario técnico de solo lectura
-(sin 2FA)**; con él se activa solo. Pendiente de capturar: descargas en planta
-(toneladas reales).
+registros y panel de Dirección), e importación del inventario completo desde
+el informe PDF del panel (1.176 contenedores). Falta el **usuario técnico de
+solo lectura (sin 2FA)**; con él se activa solo. Pendiente de capturar:
+descargas en planta (toneladas reales).
 → [runbook-sigeus-distromel.md](runbook-sigeus-distromel.md)
 
 ---

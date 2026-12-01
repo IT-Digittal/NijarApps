@@ -1961,10 +1961,15 @@ def componer_panel_residuos_sigeus(
                 "lat": round(statistics.fmean(float(c.latitud) for c in cs), 6),
                 "lon": round(statistics.fmean(float(c.longitud) for c in cs), 6),
                 "estado": "verde",
-                "texto": f"{len(cs)} contenedores",
+                "texto": f"{len(cs)} {'contenedor' if len(cs) == 1 else 'contenedores'}",
             }
         )
 
+    inventario_fr = Counter(
+        "desconocida" if (c.metadatos or {}).get("fraccion_desconocida") else str(c.fraccion)
+        for c in cont
+    )
+    con_posicion = sum(1 for zs in grupos.values() for _ in zs)
     etq_t, series_t = serie_con_prevision(ton, 24, 3)
     bloques = [
         BloquePanel(
@@ -2047,12 +2052,32 @@ def componer_panel_residuos_sigeus(
         if any(v.get("recogidas") for v in vehiculos)
         else pendiente("Vehículos en servicio", "Sin levantamientos el último día.", 7),
         BloquePanel(
+            tipo="ranking",
+            titulo="Contenedores en servicio por fracción",
+            subtitulo="Inventario de siGEUS",
+            origen="real",
+            ancho=5,
+            items=[
+                {
+                    "nombre": _NOMBRES_FRACCION.get(f, f),
+                    "valor": n,
+                    "texto": fmt_num(n),
+                    "color": _COLOR_FRACCION.get(f, "navy"),
+                }
+                for f, n in inventario_fr.most_common()
+            ],
+        ),
+        BloquePanel(
             tipo="mapa",
             titulo="Contenedores del inventario por zona",
             subtitulo="Posición del punto de recogida en siGEUS",
             origen="real",
-            ancho=6,
+            ancho=7,
             items=puntos,
+            pie=(
+                f"{fmt_num(con_posicion)} de {fmt_num(len(cont))} contenedores con posición; "
+                "el resto la recibe con su primera recogida"
+            ),
         ),
         BloquePanel(
             tipo="linea",
@@ -2099,7 +2124,7 @@ def componer_panel_residuos_sigeus(
                 if ultimo
                 else "Inventario real de siGEUS cargado; falta la primera recogida diaria"
             ),
-            f"{fmt_num(len(cont))} contenedores en el inventario real. "
+            f"{fmt_num(len(cont))} contenedores en servicio según el inventario de siGEUS. "
             "El llenado en tiempo real llegará con sensores.",
             [
                 (fmt_num(ultimo.recogidas) if ultimo else "—", "Levantamientos"),
@@ -2133,7 +2158,7 @@ def componer_panel_residuos_sigeus(
             kpi(
                 "Contenedores en inventario",
                 fmt_num(len(cont)),
-                detalle="se completa con cada recogida",
+                detalle="en servicio (sin almacén)",
                 icono="recycle",
                 color="ok",
             ),
@@ -2187,7 +2212,10 @@ async def panel_residuos(db: AsyncSession) -> PanelDireccion:
         cont = [
             c
             for c in await _todas(db, Contenedor)
-            if isinstance(c.metadatos, dict) and c.metadatos.get("fuente") == "sigeus"
+            if isinstance(c.metadatos, dict)
+            and c.metadatos.get("fuente") == "sigeus"
+            and c.metadatos.get("en_inventario") is not False
+            and not c.metadatos.get("en_almacen")
         ]
         return componer_panel_residuos_sigeus(
             o, sem, dias, cont, await _zonas(db), await _historico(db, "residuos", "toneladas")

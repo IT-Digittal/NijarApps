@@ -132,10 +132,43 @@ levantamientos pesan 0), así que **no** se suman como toneladas recogidas. El
 total mensual real saldrá de las **descargas en planta/vertedero**: falta
 capturar ese endpoint.
 
+### Inventario completo de contenedores (informe PDF)
+
+Mientras no hay acceso por API al inventario, se carga desde el informe del
+propio panel: **R.S.U. → Elementos → Consultas → Informes → Inventario de
+contenedores → «Agrupados por área»** (filtro «Activos») → PDF.
+
+```bash
+python -m nijar_dti.workers.importar_inventario_sigeus Inventario.pdf --dry-run
+python -m nijar_dti.workers.importar_inventario_sigeus Inventario.pdf
+# o por API (administrador TIC / analista):
+# POST /api/v1/verticales/residuos/inventario  (multipart «archivo», ?dry_run=true)
+```
+
+`connectors/sigeus_inventario.py` lee el texto del PDF (código, tag, residuo,
+municipio, dirección y área; las columnas vacías se detectan por contenido) y
+**rechaza el fichero si el número de filas no cuadra** con los recuentos que
+declara el informe (total y por área). La importación es idempotente:
+
+- da de alta los contenedores que faltan (sin coordenadas: la posición llega
+  con su primera recogida) y retira los de demostración;
+- actualiza zona, fracción y dirección del resto, conservando posición, ruta
+  y última recogida;
+- marca `en_inventario = False` los que ya no figuran y `en_almacen = True` los
+  del área «STOCK EN BASE»; ninguno de los dos cuenta como contenedor en
+  servicio en el panel.
+
+El inventario manda en fracción, zona y dirección: la fracción de un evento de
+recogida es la del compartimento del camión y puede diferir de la del
+contenedor. Informe de 01/12/2026: 1.176 contenedores activos en 46 áreas
+(708 resto, 182 vidrio, 147 papel, 134 envases y 5 sin fracción o voluminosos).
+
 ### Pendiente de capturar en el panel
 
-1. Descargas en planta/vertedero (toneladas reales por fracción).
-2. Listado completo de contenedores (para tener el inventario el primer día).
+1. **Plantas → Entradas** (`rsu-ctrl/landfills/inputs`): descargas en planta
+   con «Kg Planta» por camión y residuo = toneladas reales.
+2. Inventario por API (listado de **Elementos → Contenedores → Inventario**),
+   para sustituir el PDF y tener coordenadas.
 3. Lavados, papeleras, órdenes de trabajo y flota, si entran en el alcance.
 
 Método: DevTools → Network, filtro `api.sigeus.net`; copiar solo General,
