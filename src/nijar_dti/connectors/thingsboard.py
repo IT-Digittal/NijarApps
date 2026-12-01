@@ -16,6 +16,8 @@ from typing import Any
 
 import httpx
 
+from nijar_dti.connectors._errores import describir_error
+
 
 class ThingsBoardError(RuntimeError):
     """Error de comunicación o autenticación con ThingsBoard."""
@@ -45,7 +47,7 @@ class ClienteThingsBoard:
             )
             resp.raise_for_status()
         except httpx.HTTPError as exc:
-            raise ThingsBoardError(f"Login en ThingsBoard fallido: {exc}") from exc
+            raise ThingsBoardError(f"Login en ThingsBoard fallido: {describir_error(exc)}") from exc
         self._token = str(resp.json()["token"])
         self._token_expira = time.monotonic() + 20 * 60  # margen conservador
         return self._token
@@ -69,7 +71,7 @@ class ClienteThingsBoard:
                     )
                 resp.raise_for_status()
             except httpx.HTTPError as exc:
-                raise ThingsBoardError(f"GET {ruta} fallido: {exc}") from exc
+                raise ThingsBoardError(f"GET {ruta} fallido: {describir_error(exc)}") from exc
             return resp.json()
 
     async def dispositivos(self, tipo: str, page_size: int = 200) -> list[dict[str, Any]]:

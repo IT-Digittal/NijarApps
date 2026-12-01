@@ -17,6 +17,8 @@ from typing import Any
 
 import httpx
 
+from nijar_dti.connectors._errores import describir_error
+
 
 class BettairError(RuntimeError):
     """Error de comunicación o autenticación con la API de Bettair."""
@@ -54,7 +56,7 @@ class ClienteBettair:
             )
             resp.raise_for_status()
         except httpx.HTTPError as exc:
-            raise BettairError(f"Login OAuth2 en Bettair fallido: {exc}") from exc
+            raise BettairError(f"Login OAuth2 en Bettair fallido: {describir_error(exc)}") from exc
         datos = resp.json()
         self._token = str(datos["access_token"])
         margen = max(int(datos.get("expires_in", 600)) - 60, 60)
@@ -86,7 +88,7 @@ class ClienteBettair:
                     )
                 resp.raise_for_status()
             except httpx.HTTPError as exc:
-                raise BettairError(f"GET {ruta} fallido: {exc}") from exc
+                raise BettairError(f"GET {ruta} fallido: {describir_error(exc)}") from exc
             return resp.json()
 
     async def entidades(self) -> list[dict[str, Any]]:

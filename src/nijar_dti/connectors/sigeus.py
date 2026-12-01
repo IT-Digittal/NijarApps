@@ -58,6 +58,8 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from nijar_dti.connectors._errores import describir_error
+
 RUTA_LOGIN = "api/session/login"
 RUTA_LOGIN_OTP = "api/session/loginOtp"
 RUTA_LOGOUT = "api/session/logout"
@@ -747,7 +749,7 @@ class ClienteSigeus:
         try:
             resp = await client.post(self._url(RUTA_LOGIN), json=cuerpo)
         except httpx.HTTPError as exc:
-            raise SigeusError(f"Login en siGEUS fallido: {exc}") from exc
+            raise SigeusError(f"Login en siGEUS fallido: {describir_error(exc)}") from exc
         datos: Any = None
         try:
             datos = resp.json()
@@ -759,7 +761,7 @@ class ClienteSigeus:
         try:
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise SigeusError(f"Login en siGEUS fallido: {exc}") from exc
+            raise SigeusError(f"Login en siGEUS fallido: {describir_error(exc)}") from exc
         if datos is None:
             raise SigeusError("Login en siGEUS: respuesta no es JSON")
         return self._guardar_token(parsear_respuesta_login(datos))
@@ -822,7 +824,7 @@ class ClienteSigeus:
                     )
                 resp.raise_for_status()
             except httpx.HTTPError as exc:
-                raise SigeusError(f"{metodo} {ruta} fallido: {exc}") from exc
+                raise SigeusError(f"{metodo} {ruta} fallido: {describir_error(exc)}") from exc
             if not resp.content:
                 return None
             try:
