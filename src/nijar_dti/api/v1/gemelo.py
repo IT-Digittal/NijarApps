@@ -51,9 +51,11 @@ async def estado(user: CurrentUser = Depends(get_current_user)) -> EstadoGemelo:
 @router.get(
     "/playas/banderas",
     response_model=BanderasPlayasOut,
-    summary="Banderas de playa en tiempo real (ThingsBoard)",
+    summary="Banderas de playa en tiempo real (ThingsBoard, público)",
 )
-async def banderas(user: CurrentUser = Depends(get_current_user)) -> BanderasPlayasOut:
+async def banderas() -> BanderasPlayasOut:
+    """Estado de la bandera de cada playa (nombre, color y posición). Público: lo
+    consume el tótem, que no tiene sesión. Caché de 60 s en el servicio."""
     _requiere_thingsboard()
     try:
         return await svc.banderas_playas()

@@ -9,7 +9,7 @@
  * - Inactividad >60 s: vuelve al inicio en español (modo público).
  */
 
-import { I18N, translateAll } from "./i18n.js?v=31";
+import { I18N, translateAll } from "./i18n.js?v=32";
 import { DEMO_RESOURCES, answerChatbotDemo } from "./demo-data.js";
 
 // ============================================================
@@ -839,13 +839,23 @@ const NUCLEOS_MAPA = [ /* nombre, lat, lon, color, lado de la etiqueta */
   ["Cabo de Gata", 36.722, -2.193, "#E8742B", "left"],
 ];
 let miniMapa = null;
+/* Los mini mapas son una vista previa dentro de un botón que abre el mapa
+   completo: el lienzo es decorativo (aria-hidden) y sin elementos enfocables;
+   el nombre del botón es su texto oculto «a11y.abrir_mapa» (WCAG 4.1.2 / 2.5.3). */
+function lienzoMiniMapa(cont) {
+  cont.querySelectorAll(".v5-mapa-lienzo").forEach((e) => e.remove());
+  const div = document.createElement("div");
+  div.className = "v5-mapa-lienzo";
+  div.setAttribute("aria-hidden", "true");
+  cont.appendChild(div);
+  return div;
+}
 async function pintarMiniMapa() {
   const cont = $("#home-mapa");
   if (!cont || miniMapa) return;
   let L;
   try { L = await cargarLeaflet(); } catch { return; }
-  const div = document.createElement("div");
-  cont.appendChild(div);
+  const div = lienzoMiniMapa(cont);
   miniMapa = L.map(div, {
     zoomControl: false, attributionControl: true, dragging: false, scrollWheelZoom: false,
     doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false, tap: false,
@@ -854,7 +864,7 @@ async function pintarMiniMapa() {
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 17, attribution: "&copy; OpenStreetMap" }).addTo(miniMapa);
   NUCLEOS_MAPA.forEach(([nombre, lat, lon, color, lado]) => {
     L.marker([lat, lon], {
-      interactive: false,
+      interactive: false, keyboard: false,
       icon: L.divIcon({
         className: "", iconSize: [30, 40], iconAnchor: [15, 38],
         html: `<svg viewBox="0 0 24 32" width="30" height="40"><path d="M12 31s10-10 10-18a10 10 0 10-20 0c0 8 10 18 10 18z" fill="${color}" stroke="#fff" stroke-width="2"/><circle cx="12" cy="13" r="4" fill="#fff"/></svg>`,
@@ -1791,9 +1801,7 @@ async function miniMapaEn(clave, cont, puntos, zoom) {
   let L;
   try { L = await cargarLeaflet(); } catch { return; }
   if (minimapas[clave]) { minimapas[clave].remove(); delete minimapas[clave]; }
-  cont.innerHTML = "";
-  const div = document.createElement("div");
-  cont.appendChild(div);
+  const div = lienzoMiniMapa(cont);
   const m = L.map(div, {
     zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false,
     boxZoom: false, keyboard: false, touchZoom: false, tap: false,
@@ -1803,7 +1811,7 @@ async function miniMapaEn(clave, cont, puntos, zoom) {
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 17, attribution: "&copy; OpenStreetMap" }).addTo(m);
   puntos.forEach((p, i) => {
     L.marker(p.ll, {
-      interactive: false,
+      interactive: false, keyboard: false,
       icon: L.divIcon({
         className: "", iconSize: [28, 38], iconAnchor: [14, 36],
         html: `<svg viewBox="0 0 24 32" width="28" height="38"><path d="M12 31s10-10 10-18a10 10 0 10-20 0c0 8 10 18 10 18z" fill="${i % 3 === 0 ? "#E8742B" : "#155E8C"}" stroke="#fff" stroke-width="2"/><circle cx="12" cy="13" r="4" fill="#fff"/></svg>`,

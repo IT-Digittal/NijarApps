@@ -140,9 +140,21 @@ async def resumen_aire() -> ResumenAireOut:
     return ResumenAireOut(obtenido_en=datetime.now(UTC), **agregado)
 
 
+# Las banderas son públicas (las pide el tótem): una sola consulta a ThingsBoard a
+# la vez aunque lleguen muchas peticiones con la caché caducada.
+_cerrojo_banderas = asyncio.Lock()
+
+
 async def banderas_playas() -> BanderasPlayasOut:
     if (hit := _cacheado("banderas")) is not None:
         return hit
+    async with _cerrojo_banderas:
+        if (hit := _cacheado("banderas")) is not None:
+            return hit
+        return await _consultar_banderas()
+
+
+async def _consultar_banderas() -> BanderasPlayasOut:
     tb = _obtener_cliente()
     dispositivos = await tb.dispositivos(TIPO_BANDERAS)
     atributos = await asyncio.gather(*(tb.atributos("DEVICE", d["id"]["id"]) for d in dispositivos))
