@@ -118,6 +118,21 @@ def _aware(dt: datetime) -> datetime:
 
 
 # ============================================================ utilidades puras
+# Días sin recoger a partir de los cuales un contenedor se considera fuera de plazo
+_PLAZO_RECOGIDA_DIAS = {"vidrio": 21}
+
+
+def _fecha_iso(valor: Any) -> date | None:
+    """Día local de una fecha ISO guardada en ``metadatos`` (None si no es válida)."""
+    if not isinstance(valor, str) or not valor:
+        return None
+    try:
+        dt = datetime.fromisoformat(valor)
+    except ValueError:
+        return None
+    return (dt.astimezone(_MADRID) if dt.tzinfo else dt).date()
+
+
 def fmt_num(v: float | None, dec: int = 0) -> str:
     """Formato español: miles con punto y decimales con coma."""
     if v is None or (isinstance(v, float) and math.isnan(v)):
@@ -1981,6 +1996,24 @@ def componer_panel_residuos_sigeus(
         for k, v in (planta.get("kg_por_fraccion") or {}).items():
             kg_fr_planta[k] += float(v)
     t_ultimo = float(ultimo_planta.kg_planta) / 1000 if ultimo_planta else None
+
+    # Inventario (Excel de siGEUS + recogidas): sin recoger, lavados y sensores
+    referencia = ultimo.fecha if ultimo else datetime.now(_MADRID).date()
+    sin_recoger = lavados_30 = con_fecha = 0
+    sin_recoger_zona: Counter[str] = Counter()
+    for c in cont:
+        meta = c.metadatos or {}
+        recogida = _fecha_iso(meta.get("ultima_recogida"))
+        if recogida is not None:
+            con_fecha += 1
+            plazo = _PLAZO_RECOGIDA_DIAS.get(str(c.fraccion), 7)
+            if (referencia - recogida).days > plazo:
+                sin_recoger += 1
+                sin_recoger_zona[meta.get("zona_nombre") or str(c.zona_id)] += 1
+        lavado = _fecha_iso(meta.get("ultimo_lavado"))
+        if lavado is not None and (referencia - lavado).days <= 30:
+            lavados_30 += 1
+    con_sensor = sum(1 for c in cont if getattr(c, "tiene_sensor", False))
     fecha_planta = f"{ultimo_planta.fecha:%d/%m/%Y}" if ultimo_planta else "—"
     bloques = [
         BloquePanel(
@@ -2077,6 +2110,25 @@ def componer_panel_residuos_sigeus(
                 }
                 for f, n in inventario_fr.most_common()
             ],
+        ),
+        BloquePanel(
+            tipo="ranking",
+            titulo="Contenedores sin recoger en su plazo",
+            subtitulo="Por zona · más de 7 días sin recoger (vidrio, más de 21)",
+            origen="real",
+            ancho=5,
+            items=[
+                {"nombre": z, "valor": n, "texto": fmt_num(n), "color": "coral"}
+                for z, n in sin_recoger_zona.most_common(10)
+            ],
+        )
+        if sin_recoger_zona
+        else pendiente(
+            "Contenedores sin recoger en su plazo",
+            "Todos los contenedores con fecha se han recogido en su plazo."
+            if con_fecha
+            else "Falta la fecha de última recogida (exportación a Excel de siGEUS).",
+            5,
         ),
         BloquePanel(
             tipo="mapa",
@@ -2182,7 +2234,12 @@ def componer_panel_residuos_sigeus(
                 else "Inventario real de siGEUS cargado; falta la primera recogida diaria"
             ),
             f"{fmt_num(len(cont))} contenedores en servicio según el inventario de siGEUS. "
-            "El llenado en tiempo real llegará con sensores.",
+            + (
+                f"{fmt_num(con_sensor)} tienen sensor volumétrico, pero su % de llenado "
+                "aún no llega a siGEUS."
+                if con_sensor
+                else "El llenado en tiempo real llegará con sensores."
+            ),
             [
                 (fmt_num(ultimo.recogidas) if ultimo else "—", "Levantamientos"),
                 (fmt_num(len(cont)), "Contenedores"),
@@ -2233,6 +2290,23 @@ def componer_panel_residuos_sigeus(
                 icono="alert",
                 color="gold",
                 color_valor="coral" if calidad else None,
+            ),
+            kpi(
+                "Sin recoger en su plazo",
+                fmt_num(sin_recoger) if con_fecha else "—",
+                detalle=(
+                    f"más de 7 días (vidrio, 21) · de {fmt_num(con_fecha)} con fecha conocida"
+                ),
+                icono="alert",
+                color="gold",
+                color_valor="coral" if sin_recoger else None,
+            ),
+            kpi(
+                "Lavados en 30 días",
+                fmt_num(lavados_30),
+                detalle="contenedores con lavado registrado",
+                icono="recycle",
+                color="sky",
             ),
             kpi(
                 "Toneladas a planta",

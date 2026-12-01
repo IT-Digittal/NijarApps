@@ -224,11 +224,15 @@ _MAX_INVENTARIO_SIGEUS = 20 * 1024 * 1024
 
 @router.post(
     "/residuos/inventario",
-    summary="Importar el informe de inventario de contenedores de siGEUS (PDF)",
+    summary="Importar el inventario de contenedores de siGEUS (PDF o Excel)",
 )
 async def residuos_importar_inventario(
     archivo: UploadFile = File(
-        ..., description="PDF «Inventario de contenedores · Agrupados por área» de siGEUS"
+        ...,
+        description=(
+            "PDF «Inventario de contenedores · Agrupados por área» o exportación .xlsx "
+            "de la rejilla de contenedores de siGEUS"
+        ),
     ),
     dry_run: bool = Query(False, description="Lee y valida sin guardar"),
     db: AsyncSession = Depends(get_db),
@@ -237,14 +241,14 @@ async def residuos_importar_inventario(
     """Carga el inventario completo de contenedores (idempotente)."""
     from nijar_dti.connectors.sigeus_inventario import (
         InventarioSigeusError,
-        leer_pdf_inventario,
+        leer_inventario,
     )
 
     contenido = await archivo.read(_MAX_INVENTARIO_SIGEUS + 1)
     if len(contenido) > _MAX_INVENTARIO_SIGEUS:
         raise HTTPException(413, "El fichero supera los 20 MB")
     try:
-        inventario = leer_pdf_inventario(contenido)
+        inventario = leer_inventario(contenido)
     except InventarioSigeusError as exc:
         raise HTTPException(422, str(exc)) from exc
     if dry_run:

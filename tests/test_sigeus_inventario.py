@@ -82,3 +82,134 @@ def test_metadatos_del_inventario():
     meta = metadatos_inventario(por_codigo["40000003400069"])
     assert meta["en_almacen"] is False and meta["tag"] == "004000000343AE52"
     assert meta["zona_nombre"] == "Aguamarga"
+
+
+# ------------------------------------------------- exportación a Excel ------
+def _xlsx(filas: list[list]) -> bytes:
+    import io
+
+    from openpyxl import Workbook
+
+    libro = Workbook()
+    hoja = libro.active
+    for fila in filas:
+        hoja.append(fila)
+    salida = io.BytesIO()
+    libro.save(salida)
+    return salida.getvalue()
+
+
+CABECERA_EXCEL = [
+    "Código", "Tag", "Residuo", "PaP", "Cierre", "Volumétrico", "Tipo contenedor", "Dato 1",
+    "Dato 2", "Área", "Municipio", "Pedanía", "Dirección", "Número", "Código postal",
+    "Fecha creación", "Punto de recogida", "Observaciones ubicacion",
+    "Fecha de la última recogida", "Observaciones de la última recogida",
+    "Fecha del último lavado", "Rutas", "Vecino", "Última fecha volumétrico",
+    "% batería volumétrico",
+]  # fmt: skip
+
+
+def _fila_excel(codigo: str, **campos) -> list:
+    from datetime import datetime
+
+    base = {
+        "Código": codigo,
+        "Tag": codigo,
+        "Residuo": "RESTO.",
+        "PaP": False,
+        "Cierre": False,
+        "Volumétrico": False,
+        "Tipo contenedor": "ROTOTANK C/LR 3000L.",
+        "Dato 1": "RUTA C/LR2",
+        "Dato 2": "L-X-V",
+        "Área": "SAN ISIDRO",
+        "Municipio": "Níjar",
+        "Pedanía": "San Isidro de Níjar",
+        "Dirección": "Calle Ficticia",
+        "Número": "7",
+        "Código postal": "04117",
+        "Fecha creación": datetime(2021, 11, 6, 7, 35),
+        "Punto de recogida": 660,
+        "Observaciones ubicacion": None,
+        "Fecha de la última recogida": datetime(2026, 11, 28, 7, 10, 32),
+        "Observaciones de la última recogida": "Asociada por TAG.",
+        "Fecha del último lavado": "2026-11-24 07:18:55",
+        "Rutas": "RUTA RESTO2A S.ISIDRO.; RUTA PORTER2 FESTIVOS",
+        "Vecino": "PERSONA FICTICIA",
+        "Última fecha volumétrico": None,
+        "% batería volumétrico": 0,
+    }
+    base.update(campos)
+    return [base[c] for c in CABECERA_EXCEL]
+
+
+class TestExcel:
+    def _contenido(self) -> bytes:
+        from datetime import datetime
+
+        return _xlsx(
+            [
+                CABECERA_EXCEL,
+                _fila_excel("004000000343B12B"),
+                _fila_excel(
+                    "40000003400044",
+                    Tag="004000000343AFE0",
+                    Residuo="VIDRIO.",
+                    **{
+                        "Volumétrico": True,
+                        "Última fecha volumétrico": datetime(2026, 11, 30, 8, 56),
+                        "% batería volumétrico": 100,
+                        "Número": None,
+                    },
+                ),
+                _fila_excel("004000000343B0FC", Residuo=None, **{"Área": None}),
+                [None] * len(CABECERA_EXCEL),
+            ]
+        )
+
+    def test_lee_la_exportacion(self):
+        from nijar_dti.connectors.sigeus_inventario import leer_inventario
+
+        inv = leer_inventario(self._contenido())
+        assert inv.formato == "xlsx" and len(inv.contenedores) == 3
+        a, b, c = inv.contenedores
+        assert a.fraccion == "resto" and a.direccion == "Calle Ficticia, 7"
+        assert a.rutas == ("RUTA RESTO2A S.ISIDRO.", "RUTA PORTER2 FESTIVOS")
+        assert a.ruta == "RUTA C/LR2" and a.dias_recogida == "L-X-V"
+        assert a.ultima_recogida is not None and a.ultima_recogida.day == 28
+        assert a.ultimo_lavado is not None and a.ultimo_lavado.day == 24  # texto → fecha
+        assert a.asociacion_ultima_recogida == "Asociada por TAG"
+        assert a.punto_recogida == "660" and not a.volumetrico
+        assert b.tag == "004000000343AFE0" and b.volumetrico and b.bateria_volumetrico_pct == 100
+        assert b.direccion == "Calle Ficticia" and b.fraccion == "vidrio"
+        assert c.fraccion is None and c.area == ""
+        assert "PERSONA FICTICIA" not in repr(inv)
+        r = inv.resumen()
+        assert r["con_sensor_volumetrico"] == 1 and r["con_ultimo_lavado"] == 3
+        assert r["avisos"] == ["1 contenedores sin área"]
+
+    def test_metadatos_sin_campos_vacios(self):
+        from nijar_dti.connectors.sigeus_inventario import leer_inventario
+        from nijar_dti.services.residuos_sigeus_service import metadatos_inventario
+
+        a, b, _ = leer_inventario(self._contenido()).contenedores
+        meta = metadatos_inventario(a)
+        assert meta["tipo"] == "ROTOTANK C/LR 3000L." and meta["codigo_postal"] == "04117"
+        assert meta["ultimo_lavado"].startswith("2026-11-24T07:18:55+01:00")
+        assert "volumetrico" not in meta and "ubicacion" not in meta
+        assert metadatos_inventario(b)["volumetrico"]["bateria_pct"] == 100
+
+    def test_rechaza_otro_excel_y_formatos(self):
+        from nijar_dti.connectors.sigeus_inventario import (
+            InventarioSigeusError,
+            leer_inventario,
+        )
+
+        with pytest.raises(InventarioSigeusError, match="faltan columnas"):
+            leer_inventario(_xlsx([["Nombre", "Apellidos"], ["a", "b"]]))
+        with pytest.raises(InventarioSigeusError, match="no contiene"):
+            leer_inventario(_xlsx([CABECERA_EXCEL]))
+        with pytest.raises(InventarioSigeusError, match="Formato no reconocido"):
+            leer_inventario(b"hola")
+        with pytest.raises(InventarioSigeusError, match="No se puede leer"):
+            leer_inventario(b"PK\x03\x04roto")

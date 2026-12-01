@@ -11,6 +11,12 @@ Este módulo extrae esas filas del texto del PDF (``pypdf``) y comprueba los
 recuentos que declara el propio informe, para no cargar un inventario a medias
 si cambia el formato. No trae coordenadas: la posición de cada contenedor
 llega con sus recogidas (``api/rsu/events``).
+
+También lee la **exportación a Excel** de la rejilla de inventario (R.S.U. →
+Elementos → Contenedores, botón de exportar), que añade tipo de contenedor,
+ruta y días de recogida, número y código postal, punto de recogida, última
+recogida, último lavado y sensor volumétrico. Tampoco trae coordenadas. La
+columna «Vecino» (dato personal) se ignora.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ from __future__ import annotations
 import io
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from nijar_dti.connectors.sigeus import fraccion_de
@@ -79,6 +86,22 @@ class ContenedorInventario:
     municipio: str
     direccion: str
     area: str
+    # Solo en la exportación a Excel (None / vacío en el PDF)
+    tipo: str = ""
+    ruta: str = ""
+    dias_recogida: str = ""
+    rutas: tuple[str, ...] = ()
+    pedania: str = ""
+    codigo_postal: str = ""
+    punto_recogida: str = ""
+    ubicacion: str = ""
+    alta: datetime | None = None
+    ultima_recogida: datetime | None = None
+    asociacion_ultima_recogida: str = ""
+    ultimo_lavado: datetime | None = None
+    volumetrico: bool = False
+    lectura_volumetrico: datetime | None = None
+    bateria_volumetrico_pct: int | None = None
 
 
 @dataclass
@@ -88,18 +111,26 @@ class InventarioSigeus:
     recuento_por_area: dict[str, int] = field(default_factory=dict)
     avisos: list[str] = field(default_factory=list)
 
+    formato: str = "pdf"
+
     def resumen(self) -> dict[str, Any]:
         por_fraccion: dict[str, int] = {}
         for c in self.contenedores:
             clave = c.fraccion or "desconocida"
             por_fraccion[clave] = por_fraccion.get(clave, 0) + 1
-        return {
+        resumen: dict[str, Any] = {
+            "formato": self.formato,
             "contenedores": len(self.contenedores),
             "total_declarado": self.total_declarado,
             "areas": len(self.recuento_por_area),
             "por_fraccion": dict(sorted(por_fraccion.items(), key=lambda kv: -kv[1])),
             "avisos": self.avisos,
         }
+        if self.formato == "xlsx":
+            resumen["con_sensor_volumetrico"] = sum(1 for c in self.contenedores if c.volumetrico)
+            resumen["con_ultima_recogida"] = sum(1 for c in self.contenedores if c.ultima_recogida)
+            resumen["con_ultimo_lavado"] = sum(1 for c in self.contenedores if c.ultimo_lavado)
+        return resumen
 
 
 def _lineas(textos: list[str]) -> list[str]:
@@ -241,3 +272,150 @@ def leer_pdf_inventario(contenido: bytes) -> InventarioSigeus:
     except (PdfReadError, ValueError, KeyError) as exc:
         raise InventarioSigeusError(f"No se puede leer el PDF: {exc}") from exc
     return parsear_inventario(textos)
+
+
+# ------------------------------------------------- exportación a Excel ------
+_COLUMNAS_EXCEL_OBLIGATORIAS = ("Código", "Tag", "Residuo", "Área", "Dirección")
+_FORMATOS_FECHA = ("%Y-%m-%d %H:%M:%S", "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y")
+
+
+def _celda_texto(valor: Any) -> str:
+    if valor is None:
+        return ""
+    if isinstance(valor, float) and valor.is_integer():
+        valor = int(valor)
+    return " ".join(str(valor).split())
+
+
+def _celda_fecha(valor: Any) -> datetime | None:
+    """Fecha local sin zona tal como la exporta siGEUS (``datetime`` o texto)."""
+    if isinstance(valor, datetime):
+        return valor.replace(tzinfo=None)
+    texto = _celda_texto(valor)
+    for formato in _FORMATOS_FECHA:
+        try:
+            return datetime.strptime(texto, formato)
+        except ValueError:
+            continue
+    return None
+
+
+def _celda_bool(valor: Any) -> bool:
+    if isinstance(valor, bool):
+        return valor
+    return _celda_texto(valor).lower() in {"true", "sí", "si", "1", "verdadero"}
+
+
+def _celda_entero(valor: Any) -> int | None:
+    try:
+        return int(float(valor))
+    except (TypeError, ValueError):
+        return None
+
+
+def parsear_filas_excel(filas: list[tuple[Any, ...]]) -> InventarioSigeus:
+    """Inventario desde las filas de la exportación (la primera es la cabecera).
+
+    Lanza ``InventarioSigeusError`` si faltan columnas o no hay contenedores.
+    """
+    if not filas:
+        raise InventarioSigeusError("El Excel está vacío")
+    cabecera = [_celda_texto(c) for c in filas[0]]
+    faltan = [c for c in _COLUMNAS_EXCEL_OBLIGATORIAS if c not in cabecera]
+    if faltan:
+        raise InventarioSigeusError(
+            "No parece la exportación del inventario de contenedores de siGEUS "
+            f"(faltan columnas: {', '.join(faltan)})"
+        )
+    col = {nombre: i for i, nombre in enumerate(cabecera) if nombre}
+
+    def valor(fila: tuple[Any, ...], nombre: str) -> Any:
+        i = col.get(nombre)
+        return fila[i] if i is not None and i < len(fila) else None
+
+    inv = InventarioSigeus(formato="xlsx")
+    for n, fila in enumerate(filas[1:], start=2):
+        codigo = _celda_texto(valor(fila, "Código"))
+        if not codigo:
+            if any(v not in (None, "") for v in fila):
+                inv.avisos.append(f"Fila {n} sin código: se ignora")
+            continue
+        residuo = _celda_texto(valor(fila, "Residuo"))
+        area = _celda_texto(valor(fila, "Área"))
+        direccion = _celda_texto(valor(fila, "Dirección"))
+        numero = _celda_texto(valor(fila, "Número"))
+        if direccion and numero:
+            direccion = f"{direccion}, {numero}"
+        rutas = tuple(
+            r for r in (x.strip() for x in _celda_texto(valor(fila, "Rutas")).split(";")) if r
+        )
+        volumetrico = _celda_bool(valor(fila, "Volumétrico"))
+        inv.contenedores.append(
+            ContenedorInventario(
+                codigo=codigo,
+                tag=_celda_texto(valor(fila, "Tag")) or codigo,
+                residuo=residuo,
+                fraccion=fraccion_de(0, residuo),
+                municipio=_celda_texto(valor(fila, "Municipio")),
+                direccion=direccion,
+                area=area,
+                tipo=_celda_texto(valor(fila, "Tipo contenedor")),
+                ruta=_celda_texto(valor(fila, "Dato 1")),
+                dias_recogida=_celda_texto(valor(fila, "Dato 2")),
+                rutas=rutas,
+                pedania=_celda_texto(valor(fila, "Pedanía")),
+                codigo_postal=_celda_texto(valor(fila, "Código postal")),
+                punto_recogida=_celda_texto(valor(fila, "Punto de recogida")),
+                ubicacion=_celda_texto(valor(fila, "Observaciones ubicacion")),
+                alta=_celda_fecha(valor(fila, "Fecha creación")),
+                ultima_recogida=_celda_fecha(valor(fila, "Fecha de la última recogida")),
+                asociacion_ultima_recogida=_celda_texto(
+                    valor(fila, "Observaciones de la última recogida")
+                ).rstrip("."),
+                ultimo_lavado=_celda_fecha(valor(fila, "Fecha del último lavado")),
+                volumetrico=volumetrico,
+                lectura_volumetrico=(
+                    _celda_fecha(valor(fila, "Última fecha volumétrico")) if volumetrico else None
+                ),
+                bateria_volumetrico_pct=(
+                    _celda_entero(valor(fila, "% batería volumétrico")) if volumetrico else None
+                ),
+            )
+        )
+        inv.recuento_por_area[area] = inv.recuento_por_area.get(area, 0) + 1
+    if not inv.contenedores:
+        raise InventarioSigeusError("El Excel no contiene contenedores")
+    codigos = [c.codigo for c in inv.contenedores]
+    if len(set(codigos)) != len(codigos):
+        inv.avisos.append("Hay códigos repetidos en el Excel")
+    sin_area = inv.recuento_por_area.get("", 0)
+    if sin_area:
+        inv.avisos.append(f"{sin_area} contenedores sin área")
+    return inv
+
+
+def leer_excel_inventario(contenido: bytes) -> InventarioSigeus:
+    """Lee la exportación a Excel (.xlsx) de la rejilla de inventario de siGEUS."""
+    from zipfile import BadZipFile
+
+    from openpyxl import load_workbook  # type: ignore[import-untyped]
+
+    try:
+        libro = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
+        hoja = libro.worksheets[0]
+        filas = [tuple(f) for f in hoja.iter_rows(values_only=True)]
+        libro.close()
+    except (BadZipFile, OSError, ValueError, KeyError, IndexError) as exc:
+        raise InventarioSigeusError(f"No se puede leer el Excel: {exc}") from exc
+    return parsear_filas_excel(filas)
+
+
+def leer_inventario(contenido: bytes) -> InventarioSigeus:
+    """Inventario desde el PDF del informe o la exportación a Excel (por contenido)."""
+    if contenido.startswith(b"%PDF"):
+        return leer_pdf_inventario(contenido)
+    if contenido.startswith(b"PK"):
+        return leer_excel_inventario(contenido)
+    raise InventarioSigeusError(
+        "Formato no reconocido: sube el PDF del informe o la exportación .xlsx de siGEUS"
+    )

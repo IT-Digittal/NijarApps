@@ -186,6 +186,28 @@ declara el informe (total y por área). La importación es idempotente:
   del área «STOCK EN BASE»; ninguno de los dos cuenta como contenedor en
   servicio en el panel.
 
+**Exportación a Excel (recomendada).** R.S.U. → Elementos → Contenedores →
+exportar la rejilla **sin filtros** (`grid_export.xlsx`). El mismo comando y el
+mismo endpoint la aceptan (se reconoce por el contenido). Valida las columnas
+y añade lo que el PDF no trae:
+
+- tipo de contenedor, ruta asignada («Dato 1») y días de recogida («Dato 2»),
+  rutas en las que figura, pedanía, número y código postal, punto de recogida;
+- **fecha de la última recogida** (solo si es más reciente que la guardada) y
+  **último lavado**;
+- **sensor volumétrico** (`tiene_sensor`, fecha de la última lectura y
+  batería). El % de llenado que exporta siGEUS es siempre 0: no se usa.
+
+La columna «Vecino» (dato personal) se ignora. Reimportar el PDF después no
+borra estos datos ni el número del portal. Exportación del 01/12/2026: 1.176
+contenedores (mismos recuentos que el PDF), 124 con sensor volumétrico, 1.175
+con última recogida y 867 con lavado.
+
+Con esas fechas, el panel de Dirección muestra los contenedores **sin recoger
+en su plazo** (más de 7 días; vidrio, más de 21) por zona y los **lavados en
+30 días**. El 01/12/2026 daba 366 fuera de plazo (siGEUS, «Contenedores sin
+recoger»: 368).
+
 El inventario manda en fracción, zona y dirección: la fracción de un evento de
 recogida es la del compartimento del camión y puede diferir de la del
 contenedor. Informe de 01/12/2026: 1.176 contenedores activos en 46 áreas
@@ -194,9 +216,8 @@ contenedor. Informe de 01/12/2026: 1.176 contenedores activos en 46 áreas
 ### Pendiente de capturar en el panel
 
 1. Inventario por API (listado de **Elementos → Contenedores → Inventario**),
-   para sustituir el PDF y tener coordenadas. La exportación a Excel de esa
-   rejilla trae tipo de contenedor, rutas, número de portal y fechas de última
-   recogida y lavado, pero **no** coordenadas.
+   para no depender de ficheros y tener coordenadas: ni el PDF ni el Excel
+   las traen.
 2. Lavados, papeleras, órdenes de trabajo y flota, si entran en el alcance.
 
 Método: DevTools → Network, filtro `api.sigeus.net`; copiar solo General,
