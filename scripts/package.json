@@ -16,10 +16,13 @@
     "axe-core": "^4.10.0",
     "chrome-launcher": "^1.1.2",
     "exceljs": "^4.4.0",
-    "lighthouse": "^11.7.1",
+    "lighthouse": "^13.6.0",
     "playwright": "^1.50.0"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.19"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
   }
 }

@@ -127,7 +127,7 @@ The app follows a layered architecture: **routers → services → models/ORM**,
 - **`infra/k8s/`** — Kubernetes manifests with External Secrets Operator, HPA, NetworkPolicy
 - **`infra/ovh/`** — **actual production target**: OVH VPS deploy (`docker-compose.prod.yml`, `Caddyfile`, `mosquitto.prod.conf`, `.env.production.example`) — this is where the platform is deployed and operational
 - **`infra/observability/`** — Prometheus + Grafana + Loki stack, 5 Grafana dashboards, 13 alert rules (`alerts.yaml`)
-- **`.github/workflows/`** — `ci.yml` (tests + ruff + mypy + security scanners), `cd.yml` (OIDC → ECR → EKS with Trivy scan + Alembic migration job), `security-nightly.yml` (nightly scan), `accessibility.yml` (WCAG 2.1 AA on PRs touching `frontend/**`: PostGIS + `seed_loader` + API, then `scripts/audit-accessibility.js` — axe-core 0 critical/serious and Lighthouse ≥ 90 on the totem (normal, high contrast, large text) and the dashboard login; deps pinned in `scripts/package-lock.json`). Run locally: `cd scripts && npm ci && node audit-accessibility.js --base=http://localhost:8000`
+- **`.github/workflows/`** — `ci.yml` (tests + ruff + mypy + security scanners), `cd.yml` (OIDC → ECR → EKS with Trivy scan + Alembic migration job), `security-nightly.yml` (nightly scan), `accessibility.yml` (WCAG 2.1 AA on PRs touching `frontend/**`: PostGIS + `seed_loader` + API, then `scripts/audit-accessibility.js` — axe-core 0 critical/serious and Lighthouse ≥ 90 on the totem (normal, high contrast, large text) and the dashboard login; deps pinned in `scripts/package-lock.json`, Lighthouse 13 on Node 22, `uuid` override so osv-scanner stays clean). Run locally: `cd scripts && npm ci && node audit-accessibility.js --base=http://localhost:8000`
 
 ### Database
 

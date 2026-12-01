@@ -87,10 +87,10 @@ jobs:
           python-version: '3.11'
           cache: 'pip'
 
-      - name: Configurar Node.js 20
+      - name: Configurar Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'   # lighthouse 13 exige Node >= 22.19
           cache: 'npm'
           cache-dependency-path: scripts/package-lock.json
 
