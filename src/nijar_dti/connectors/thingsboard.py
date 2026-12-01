@@ -23,18 +23,52 @@ class ThingsBoardError(RuntimeError):
     """Error de comunicación o autenticación con ThingsBoard."""
 
 
+class ThingsBoardLoginError(ThingsBoardError):
+    """No se ha podido iniciar sesión (credenciales, red o servidor)."""
+
+
+def _debe_pausar(exc: BaseException) -> bool:
+    """Fallos que afectan a todas las consultas: red, tiempo agotado, error del
+    servidor (5xx) o login rechazado. Un 4xx de una ruta concreta no pausa."""
+    if isinstance(exc, ThingsBoardLoginError):
+        return True
+    causa = exc.__cause__
+    if isinstance(causa, httpx.HTTPStatusError):
+        return causa.response.status_code >= 500
+    return True
+
+
 class ClienteThingsBoard:
-    """Cliente REST mínimo (login + lecturas de entidades y telemetría)."""
+    """Cliente REST mínimo (login + lecturas de entidades y telemetría).
+
+    Tras un fallo general (ThingsBoard caído, sin base de datos, tiempo agotado,
+    login rechazado) deja de llamar durante ``pausa_tras_fallo_seconds`` y
+    responde al momento con el último error: así no se tiene a ThingsBoard
+    ocupado (y a quien pide las banderas esperando) en cada petición mientras
+    está caído, ni se bloquea la cuenta con logins repetidos.
+    """
 
     def __init__(
-        self, base_url: str, usuario: str, password: str, timeout_seconds: int = 12
+        self,
+        base_url: str,
+        usuario: str,
+        password: str,
+        timeout_seconds: int = 12,
+        pausa_tras_fallo_seconds: int = 300,
     ) -> None:
         self._base = base_url.rstrip("/")
         self._usuario = usuario
         self._password = password
         self._timeout = timeout_seconds
+        self._pausa = pausa_tras_fallo_seconds
         self._token: str | None = None
         self._token_expira = 0.0
+        self._pausado_hasta = 0.0
+        self._ultimo_fallo = ""
+
+    def en_pausa(self) -> float:
+        """Segundos que quedan de pausa tras un fallo (0 si no hay pausa)."""
+        return max(0.0, self._pausado_hasta - time.monotonic())
 
     async def _obtener_token(self, client: httpx.AsyncClient) -> str:
         """Token JWT con caché (ThingsBoard los emite con ~2,5 h de vida)."""
@@ -47,12 +81,30 @@ class ClienteThingsBoard:
             )
             resp.raise_for_status()
         except httpx.HTTPError as exc:
-            raise ThingsBoardError(f"Login en ThingsBoard fallido: {describir_error(exc)}") from exc
+            raise ThingsBoardLoginError(
+                f"Login en ThingsBoard fallido: {describir_error(exc)}"
+            ) from exc
         self._token = str(resp.json()["token"])
         self._token_expira = time.monotonic() + 20 * 60  # margen conservador
         return self._token
 
     async def _get(self, ruta: str, params: dict[str, Any] | None = None) -> Any:
+        if (resto := self.en_pausa()) > 0:
+            raise ThingsBoardError(
+                f"ThingsBoard no disponible ({self._ultimo_fallo}); "
+                f"se reintentará en {int(resto) + 1} s"
+            )
+        try:
+            datos = await self._get_sin_pausa(ruta, params)
+        except ThingsBoardError as exc:
+            if self._pausa > 0 and _debe_pausar(exc):
+                self._ultimo_fallo = str(exc)
+                self._pausado_hasta = time.monotonic() + self._pausa
+            raise
+        self._pausado_hasta = 0.0
+        return datos
+
+    async def _get_sin_pausa(self, ruta: str, params: dict[str, Any] | None = None) -> Any:
         async with httpx.AsyncClient(timeout=self._timeout) as client:
             token = await self._obtener_token(client)
             try:

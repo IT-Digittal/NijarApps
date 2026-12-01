@@ -157,6 +157,8 @@ class Settings(BaseSettings):
     thingsboard_usuario: str = ""
     thingsboard_password: str = ""
     thingsboard_timeout_seconds: int = 12
+    # Tras un fallo general de ThingsBoard no se vuelve a llamar en este tiempo
+    thingsboard_pausa_tras_fallo_seconds: int = 300
 
     # --- Residuos y limpieza viaria: siGEUS (Plataforma Distromel, contrata RSU) ---
     # Acceso de lectura al backend de https://web.sigeus.net. Sin usuario y
