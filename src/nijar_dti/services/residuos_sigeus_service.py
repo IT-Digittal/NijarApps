@@ -217,6 +217,7 @@ async def guardar_dia(db: AsyncSession, dia: date, eventos: list[EventoRsu]) -> 
                 # evento es la del compartimento del camión (p. ej. envases → papel).
                 valores_c["fraccion"] = previo.fraccion
                 valores_c["zona_id"] = previo.zona_id
+                valores_c["tiene_sensor"] = previo.tiene_sensor
                 for clave in ("direccion", "zona_nombre", "zona_sigeus", "fraccion_desconocida"):
                     nuevos_meta.pop(clave, None)
             valores_c["metadatos"] = {**meta_previa, **nuevos_meta}
@@ -297,7 +298,46 @@ def metadatos_inventario(c: ContenedorInventario) -> dict[str, Any]:
         "direccion": c.direccion,
         "zona_nombre": zona_nombre,
         "zona_sigeus": c.area,
+        **_extras_excel(c),
     }
+
+
+def _iso_local(dt: datetime | None) -> str | None:
+    return dt.replace(tzinfo=ZONA_HORARIA).isoformat() if dt else None
+
+
+def _extras_excel(c: ContenedorInventario) -> dict[str, Any]:
+    """Campos que solo trae la exportación a Excel (no se añaden si están vacíos)."""
+    extras: dict[str, Any] = {
+        "tipo": c.tipo,
+        "ruta_asignada": c.ruta,
+        "dias_recogida": c.dias_recogida,
+        "rutas": list(c.rutas),
+        "pedania": c.pedania,
+        "codigo_postal": c.codigo_postal,
+        "punto_recogida": c.punto_recogida,
+        "ubicacion": c.ubicacion,
+        "alta": _iso_local(c.alta),
+        "ultimo_lavado": _iso_local(c.ultimo_lavado),
+    }
+    if c.volumetrico:
+        extras["volumetrico"] = {
+            "ultima_lectura": _iso_local(c.lectura_volumetrico),
+            "bateria_pct": c.bateria_volumetrico_pct,
+        }
+    return {k: v for k, v in extras.items() if v not in ("", [], None)}
+
+
+def _aplicar_ultima_recogida(meta: dict[str, Any], c: ContenedorInventario) -> None:
+    """Pone la última recogida del Excel si es más reciente que la guardada."""
+    if c.ultima_recogida is None:
+        return
+    nueva = c.ultima_recogida.replace(tzinfo=ZONA_HORARIA)
+    previa = _fecha_meta(meta.get("ultima_recogida"))
+    if previa is None or nueva > previa:
+        meta["ultima_recogida"] = nueva.isoformat()
+        if c.asociacion_ultima_recogida:
+            meta["asociacion"] = c.asociacion_ultima_recogida
 
 
 async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[str, Any]:
@@ -319,6 +359,7 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
         ).scalars()
     }
     nuevos = actualizados = 0
+    excel = inv.formato == "xlsx"
     vistos: set[str] = set()
     for c in inv.contenedores:
         codigo = c.codigo[:20]
@@ -329,14 +370,15 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
         meta = metadatos_inventario(c)
         previo = reales.get(codigo)
         if previo is None:
+            _aplicar_ultima_recogida(meta, c)
             db.add(
                 Contenedor(
                     codigo=codigo,
                     zona_id=zona_id[:40],
                     fraccion=FraccionResiduo(c.fraccion or "resto"),
-                    tiene_sensor=False,
+                    tiene_sensor=c.volumetrico,
                     llenado_pct=None,
-                    ruta=None,
+                    ruta=c.ruta[:40] or None,
                     estado=EstadoVertical.OPERATIVO,
                     latitud=None,
                     longitud=None,
@@ -349,7 +391,19 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
         if c.fraccion:
             previo.fraccion = FraccionResiduo(c.fraccion)
         meta_previa = previo.metadatos if isinstance(previo.metadatos, dict) else {}
-        previo.metadatos = {**meta_previa, **meta}
+        combinado = {**meta_previa, **meta}
+        dir_previa = str(meta_previa.get("direccion") or "")
+        if not excel and meta["direccion"] and dir_previa.startswith(meta["direccion"]):
+            combinado["direccion"] = dir_previa  # el PDF no trae el número del portal
+        if excel:
+            # El Excel manda en tipo, ruta asignada y sensor; un PDF posterior no los toca.
+            if not c.volumetrico:
+                combinado.pop("volumetrico", None)
+            previo.tiene_sensor = c.volumetrico
+            if c.ruta:
+                previo.ruta = c.ruta[:40]
+            _aplicar_ultima_recogida(combinado, c)
+        previo.metadatos = combinado
         actualizados += 1
     de_baja = 0
     for codigo, previo in reales.items():
@@ -364,8 +418,9 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
         db,
         "residuos",
         "inventario",
-        f"Inventario de siGEUS cargado: {len(vistos)} contenedores activos "
-        f"({nuevos} nuevos, {actualizados} actualizados, {de_baja} ya no figuran)",
+        f"Inventario de siGEUS cargado ({'Excel' if excel else 'PDF'}): {len(vistos)} "
+        f"contenedores activos ({nuevos} nuevos, {actualizados} actualizados, "
+        f"{de_baja} ya no figuran)",
         origen=FUENTE,
         datos={"por_fraccion": resumen["por_fraccion"], "areas": resumen["areas"]},
     )
@@ -379,6 +434,8 @@ async def importar_inventario(db: AsyncSession, inv: InventarioSigeus) -> dict[s
         "por_fraccion": resumen["por_fraccion"],
         "areas": resumen["areas"],
         "avisos": resumen["avisos"],
+        "formato": inv.formato,
+        "con_sensor_volumetrico": sum(1 for c in inv.contenedores if c.volumetrico),
     }
 
 

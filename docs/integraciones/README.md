@@ -131,7 +131,8 @@ flota). Hecho: login contra `api.sigeus.net` siguiendo el flujo del panel,
 lectura de los eventos de recogida (`api/rsu/events/GetListAsync`) y volcado
 diario a la vertical Residuos (recogidas por día, contenedores reales,
 registros y panel de Dirección), e importación del inventario completo desde
-el informe PDF del panel (1.176 contenedores) y toneladas reales desde las
+el informe PDF o la exportación a Excel del panel (1.176 contenedores, con
+tipo, ruta, última recogida, lavado y sensor volumétrico) y toneladas reales desde las
 descargas en planta (`api/Cmn/LandfillInputs/GetListAsync`, báscula de planta,
 histórico mensual `residuos.toneladas`). Falta el **usuario técnico de solo
 lectura (sin 2FA)**; con él se activa solo.

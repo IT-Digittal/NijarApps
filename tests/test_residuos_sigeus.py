@@ -184,3 +184,38 @@ class TestDiasASincronizar:
         assert dias == [date(2026, 11, 27), date(2026, 11, 28), date(2026, 11, 29)]
         assert dias_a_sincronizar(None, DIA, DIA) == []
         assert len(dias_a_sincronizar(None, date(2020, 1, 1), DIA)) == MAX_DIAS
+
+
+class TestPanelInventarioExcel:
+    def _c(self, recogida: str | None, lavado: str | None, sensor: bool = False):
+        meta = {"zona_nombre": "San Isidro"}
+        if recogida:
+            meta["ultima_recogida"] = recogida
+        if lavado:
+            meta["ultimo_lavado"] = lavado
+        return SimpleNamespace(
+            zona_id="san-isidro",
+            latitud=None,
+            longitud=None,
+            fraccion="resto",
+            tiene_sensor=sensor,
+            metadatos=meta,
+        )
+
+    def test_sin_recoger_lavados_y_sensores(self):
+        dia = TestPanel()._dia(DIA, 310, 245)
+        cont = [
+            self._c("2026-11-30T06:00:00+01:00", "2026-11-24T07:18:55+01:00", sensor=True),
+            self._c("2026-11-20T06:00:00+01:00", "2026-09-01T07:00:00+02:00"),
+            self._c("2026-11-23T08:00:00+01:00", None),  # 7 días justos: aún en plazo
+            self._c(None, None),
+        ]
+        o = _overview(fuente="sigeus", ultimo_dia=DIA, dias_sin_datos=0)
+        panel = componer_panel_residuos_sigeus(o, _semaforo_residuos(o), [dia], cont, {}, [])
+        kpis = {k.etiqueta: k for k in panel.kpis}
+        assert kpis["Sin recoger en su plazo"].valor == "1"
+        assert "de 3 con fecha conocida" in kpis["Sin recoger en su plazo"].detalle
+        zonas = {b.titulo: b for b in panel.bloques}["Contenedores sin recoger en su plazo"]
+        assert zonas.items == [{"nombre": "San Isidro", "valor": 1, "texto": "1", "color": "coral"}]
+        assert kpis["Lavados en 30 días"].valor == "1"
+        assert "1 tienen sensor volumétrico" in panel.hero.subtitulo
