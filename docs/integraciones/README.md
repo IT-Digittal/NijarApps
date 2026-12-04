@@ -23,7 +23,8 @@ cómo **verificarla**. El catálogo completo de fuentes está en
 |---|---|---|---|---|
 | **Noticias del Ayuntamiento** (Strapi) | 🟢 | `/api/v1/noticias`, `/noticias/turismo`, `/noticias/{slug}` | [runbook](runbook-noticias-strapi.md) | `python -m scripts.verificar_noticias_strapi` |
 | **Meteorología pública** (Open-Meteo) | 🟢 | `/api/v1/gemelo/meteo` | — (sin configuración) | `python -m scripts.verificar_openmeteo` |
-| **Banderas de playa / aforo** (ThingsBoard IoT municipal) | ✅ | `/api/v1/gemelo/playas/banderas`, `/gemelo/parque/aforo` | — | `python -m scripts.verificar_thingsboard` (requiere `THINGSBOARD_*`, configurado en producción) |
+| **Banderas de playa** (web de Turismo · Protección Civil) | 🟢 | `/api/v1/gemelo/playas/banderas` | ver detalle abajo | `curl -s https://turismonijar.es/estado-de-las-banderas/` (público) |
+| **Aforo del parque** (ThingsBoard IoT municipal; respaldo de las banderas) | ⏳ (servidor de ThingsBoard sin base de datos desde el 01/12/2026) | `/gemelo/parque/aforo` | — | `python -m scripts.verificar_thingsboard` (requiere `THINGSBOARD_*`, configurado en producción) |
 | **Social Listening** (Facebook + Instagram) | 🟡 | `/api/v1/data/social` (worker) | [runbook](runbook-social-listening-meta.md) | `python -m scripts.verificar_social_meta` |
 | **Social Listening** (X / Twitter) | 🟡 | `/api/v1/data/social` (worker) | [runbook](runbook-social-listening-meta.md) | (parte de social) |
 | **Analítica web** (Google Analytics 4) | 🟡 | Dashboard «Eficacia digital»; informe mensual | [runbook](runbook-ga4.md) | `python -m scripts.verificar_ga4` |
@@ -101,12 +102,35 @@ Condiciones actuales y previsión a 3 días, sin clave. `/gemelo/meteo` admite
 `lat`/`lon` (cada tótem muestra el tiempo de su ubicación). Códigos WMO
 traducidos (es/en/de/fr). La consume el pill del tótem y una tarjeta del panel.
 
-### Banderas de playa y aforo del parque (ThingsBoard) · ✅
-Lectura en tiempo real de la plataforma IoT municipal (34 banderas + aforo del
-P.N. Cabo de Gata). Operativo en producción; el mapa del «Gemelo vivo» y el
-tótem muestran el estado. Cuando el Ayuntamiento reestructure el sistema de
-banderas (próxima temporada, con histórico), se repunta el conector a la nueva
-fuente.
+### Banderas de playa (web de Turismo) · 🟢
+Protección Civil actualiza el estado de cada playa desde una página privada del
+WordPress de turismonijar.es (lo gestiona Baldboy, el proveedor de la web y la
+app de Turismo), que lo publica como JSON público, sin autenticación:
+`https://turismonijar.es/estado-de-las-banderas/` (`BANDERAS_TURISMO_URL`). Es la
+fuente principal de `/gemelo/playas/banderas`; ThingsBoard queda de respaldo.
+
+- `connectors/banderas_turismo.py` lo lee con `strict=False` (la plantilla
+  trae caracteres de control en los textos) y con un User-Agent propio (la web
+  responde 403 al de httpx). 13 playas con bandera, servicio del 15 de junio
+  al 15 de septiembre, `last_modified` y aviso general (`notificacion`, solo si
+  no está «ocultar»).
+- **Fuera de temporada ninguna bandera es la de hoy**: `en_servicio = false` y
+  cada playa sale como `fuera_de_temporada` (la última, en `estado_ultimo`). El
+  tótem no muestra distintivo y los paneles indican «Fuera de temporada».
+- El tótem asocia cada bandera a su playa por nombre y, si no coincide, por
+  posición (a menos de 700 m).
+- No hay histórico de cambios (Baldboy prevé estructurarlo la próxima
+  temporada, fuera de WordPress).
+
+### Aforo del parque (ThingsBoard) · ⏳
+Lectura en tiempo real de la plataforma IoT municipal (`plataforma.nijardti.com`):
+aforo del P.N. Cabo de Gata y respaldo de las banderas. Desde el 01/12/2026 el
+servidor de ThingsBoard no conecta con su base de datos («Unable to acquire JDBC
+Connection»: el login devuelve 500 tras 30 s), así que el aforo no llega. Tras
+un fallo general, `ClienteThingsBoard` no vuelve a llamar en
+`THINGSBOARD_PAUSA_TRAS_FALLO_SECONDS` (300 s). Cuando el Ayuntamiento
+reestructure el sistema de banderas (próxima temporada, con histórico), se
+repunta el conector de banderas a la nueva fuente.
 
 ### Social Listening — Facebook + Instagram · 🟡
 Conectores hechos y verificables. Falta el **token de la app de Meta** y los IDs.

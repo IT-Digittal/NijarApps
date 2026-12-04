@@ -135,9 +135,13 @@ async function cargarActivos() {
       (d) => (d.items || d || []).map((c) => ({ nombre: c.codigo || c.nombre, estado: c.estado, extra: c.tipo, obj: c }))],
     /* Verticales externas (Fase 4). Si el backend responde 503 (fuente sin
        configurar), la capa simplemente no aparece. */
-    banderas: ["/gemelo/playas/banderas", "#0E9BD8", "Banderas de playa (IoT municipal)",
+    banderas: ["/gemelo/playas/banderas", "#0E9BD8", "Banderas de playa",
       (d) => (d.banderas || []).map((b) => ({ nombre: b.nombre, estado: b.estado,
-        extra: "bandera: " + String(b.estado).replace(/_/g, " "), obj: b }))],
+        extra: d.en_servicio === false
+          ? "fuera de temporada" + (d.periodo_servicio ? " (" + d.periodo_servicio.toLowerCase() + ")" : "") +
+            (b.estado_ultimo ? " · última: " + String(b.estado_ultimo).replace(/_/g, " ") : "")
+          : "bandera: " + String(b.estado).replace(/_/g, " "),
+        obj: b }))],
     aire: ["/gemelo/aire/estaciones", "#18794E", "Calidad del aire y meteo (Bettair)",
       (d) => (d.estaciones || []).map((e) => ({
         nombre: "Estación " + e.id,
@@ -516,7 +520,7 @@ async function pintarInfoGemelo() {
 
 async function renderGemelo2D(el) {
   el.innerHTML = sub("Gemelo digital", "Gemelo vivo del destino",
-    "Réplica digital operativa: los activos de la plataforma y de las verticales externas (IoT municipal con banderas de playa y aforo del parque; red Bettair de calidad del aire y meteorología) sobre un único mapa. Incluye ortofotos históricas del IGN y de la Junta de Andalucía (de 1956 a hoy) con selector de periodo y cortina para comparar. Los datos se recargan con «Actualizar».",
+    "Réplica digital operativa: los activos de la plataforma y de las verticales externas (banderas de playa de la web de Turismo, aforo del parque de la plataforma IoT municipal; red Bettair de calidad del aire y meteorología) sobre un único mapa. Incluye ortofotos históricas del IGN y de la Junta de Andalucía (de 1956 a hoy) con selector de periodo y cortina para comparar. Los datos se recargan con «Actualizar».",
     '<button class="btn" id="gd-actualizar">Actualizar</button> <button class="btn btn--pri" onclick="UI.goD(\'gd-3d\')">Vista 3D →</button>') +
     '<div class="grid g4" style="margin-bottom:16px" id="gd-kpis"></div>' +
     '<div class="card card--pad0" style="overflow:hidden"><div id="gemelo-2d" style="height:600px;width:100%"></div></div>' +

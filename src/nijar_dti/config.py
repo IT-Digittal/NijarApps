@@ -159,6 +159,9 @@ class Settings(BaseSettings):
     thingsboard_timeout_seconds: int = 12
     # Tras un fallo general de ThingsBoard no se vuelve a llamar en este tiempo
     thingsboard_pausa_tras_fallo_seconds: int = 300
+    # Banderas de playa que publica la web de Turismo (las actualiza Protección
+    # Civil). Fuente principal; ThingsBoard queda de respaldo. Vacío la desactiva.
+    banderas_turismo_url: str = "https://turismonijar.es/estado-de-las-banderas/"
 
     # --- Residuos y limpieza viaria: siGEUS (Plataforma Distromel, contrata RSU) ---
     # Acceso de lectura al backend de https://web.sigeus.net. Sin usuario y

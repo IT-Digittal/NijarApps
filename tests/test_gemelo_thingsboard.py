@@ -107,12 +107,12 @@ class _TbFalso:
 
 
 def test_banderas_son_publicas_para_el_totem(monkeypatch):
-    """El tótem no tiene sesión: el endpoint no pide token (sin ThingsBoard, 503)."""
+    """El tótem no tiene sesión: el endpoint no pide token (sin fuentes, 503)."""
     from fastapi.testclient import TestClient
 
     from nijar_dti.main import app
 
-    monkeypatch.setattr(svc, "thingsboard_configurado", lambda *_: False)
+    monkeypatch.setattr(svc, "banderas_configuradas", lambda *_: False)
     with TestClient(app) as cliente:
         r = cliente.get("/api/v1/gemelo/playas/banderas")
     assert r.status_code == 503
@@ -120,6 +120,8 @@ def test_banderas_son_publicas_para_el_totem(monkeypatch):
 
 async def test_banderas_una_sola_consulta_con_peticiones_simultaneas(monkeypatch):
     tb = _TbFalso()
+    monkeypatch.setattr(svc, "banderas_turismo_configurado", lambda *_: False)
+    monkeypatch.setattr(svc, "thingsboard_configurado", lambda *_: True)
     monkeypatch.setattr(svc, "_obtener_cliente", lambda: tb)
     monkeypatch.setattr(
         svc,

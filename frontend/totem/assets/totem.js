@@ -1211,31 +1211,63 @@ function normNombre(s) {
     .replace(/\b(playa|cala|de|del|la|el|los|las)\b/g, "").replace(/[^a-z0-9]/g, "");
 }
 
-let banderasCache = null; /* { nombreNormalizado: estado } · null = aún no cargado */
+/* Banderas vigentes: por nombre normalizado y por posición. Fuera de la
+   temporada del servicio de banderas (en_servicio = false) no hay ninguna: la
+   última de la temporada no es la de hoy. null = aún no cargado. */
+let banderasCache = null;
+const BANDERA_RADIO_KM = 0.7; /* una bandera vale para su playa, no para la de al lado */
 
 async function cargarBanderas() {
+  const nombres = {}, puntos = [];
   try {
     const d = await apiGet("/gemelo/playas/banderas");
-    const map = {};
-    (d.banderas || []).forEach((b) => { const k = normNombre(b.nombre); if (k) map[k] = b.estado; });
-    banderasCache = map;
-  } catch { banderasCache = {}; } /* ThingsBoard no configurado: sin banderas, sin error */
+    if (d.en_servicio !== false) {
+      (d.banderas || []).forEach((b) => {
+        if (!FLAG_COLOR[b.estado]) return;
+        const k = normNombre(b.nombre);
+        if (k) nombres[k] = b.estado;
+        if (typeof b.latitud === "number" && typeof b.longitud === "number") {
+          puntos.push({ lat: b.latitud, lon: b.longitud, estado: b.estado });
+        }
+      });
+    }
+  } catch { /* sin fuente de banderas: sin distintivo, sin error */ }
+  banderasCache = { nombres, puntos };
   return banderasCache;
 }
 
-function estadoBandera(nombre) {
-  if (!banderasCache) return null;
-  const k = normNombre(nombre);
-  if (!k) return null;
-  if (banderasCache[k]) return banderasCache[k];
-  for (const bk in banderasCache) {
-    if (bk && (k.includes(bk) || bk.includes(k))) return banderasCache[bk];
-  }
-  return null;
+function distanciaKm(a, b) {
+  const R = 6371, rad = Math.PI / 180;
+  const dLat = (b[0] - a[0]) * rad, dLon = (b[1] - a[1]) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[0] * rad) * Math.cos(b[0] * rad) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
-function badgeBandera(nombre) {
-  const est = estadoBandera(nombre);
+/* Bandera de un recurso (playa): primero por nombre (original o traducido),
+   si no, la de la playa más cercana a menos de BANDERA_RADIO_KM. */
+function estadoBandera(r) {
+  if (!banderasCache || !r) return null;
+  const { nombres, puntos } = banderasCache;
+  for (const nombre of [r.nombre, r.nombre_i18n?.[currentLang]]) {
+    const k = normNombre(nombre);
+    if (!k) continue;
+    if (nombres[k]) return nombres[k];
+    for (const bk in nombres) {
+      if (bk && (k.includes(bk) || bk.includes(k))) return nombres[bk];
+    }
+  }
+  const ll = extractLatLon(r);
+  if (!ll || !puntos.length) return null;
+  let mejor = null, minimo = BANDERA_RADIO_KM;
+  for (const p of puntos) {
+    const km = distanciaKm(ll, [p.lat, p.lon]);
+    if (km <= minimo) { minimo = km; mejor = p.estado; }
+  }
+  return mejor;
+}
+
+function badgeBandera(r) {
+  const est = estadoBandera(r);
   if (!est || est === "desconocido" || !FLAG_COLOR[est]) return "";
   const color = FLAG_COLOR[est];
   const tr = FLAG_LABEL[est];
@@ -1256,7 +1288,7 @@ function itemCard(r, c, index) {
   const lugar = [r.direccion, r.municipio].filter(Boolean).join(", ");
   const dist = km != null ? (km < 1 ? Math.round(km * 1000) + " m" : km.toFixed(1) + " km") : "";
   const img = primeraImagen(r) || "";
-  const flag = c && c.id === "playas" ? badgeBandera(nombre) : "";
+  const flag = c && c.id === "playas" ? badgeBandera(r) : "";
   const servs = serviciosDe(r).map((x) => `<span class="v5-rchip"><svg viewBox="0 0 24 24" aria-hidden="true">${x.svg}</svg>${escapeHtml(x.label)}</span>`).join("");
   return `
     <article class="v5-rcard" data-n="${index}">
@@ -1682,7 +1714,7 @@ function openDetail(r, c) {
   // Distintivo: bandera de playa en vivo o «Parque Natural»
   const cat = r.categoria || r.tipo || "";
   const badge = $("#det-badge");
-  const estFlag = (c && c.id === "playas") || cat === "playa" ? estadoBandera(nombre) : null;
+  const estFlag = (c && c.id === "playas") || cat === "playa" ? estadoBandera(r) : null;
   badge.style.background = ""; badge.style.color = "";
   if (estFlag && FLAG_COLOR[estFlag]) {
     const tr = FLAG_LABEL[estFlag];
