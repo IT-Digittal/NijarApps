@@ -219,3 +219,66 @@ class TestPanelInventarioExcel:
         assert zonas.items == [{"nombre": "San Isidro", "valor": 1, "texto": "1", "color": "coral"}]
         assert kpis["Lavados en 30 días"].valor == "1"
         assert "1 tienen sensor volumétrico" in panel.hero.subtitulo
+
+
+class TestPanelFechaDeLosDatos:
+    """Sin sincronización diaria, los plazos se calculan a la fecha de los datos."""
+
+    def _c(self, recogida: str | None, lavado: str | None = None, fraccion: str = "resto"):
+        meta = {"zona_nombre": "San Isidro"}
+        if recogida:
+            meta["ultima_recogida"] = recogida
+        if lavado:
+            meta["ultimo_lavado"] = lavado
+        return SimpleNamespace(
+            zona_id="san-isidro",
+            latitud=36.91,
+            longitud=-2.17,
+            fraccion=fraccion,
+            tiene_sensor=False,
+            metadatos=meta,
+        )
+
+    def _panel(self, dias, cont, hoy):
+        o = _overview(fuente="sigeus", ultimo_dia=None, dias_sin_datos=None)
+        return componer_panel_residuos_sigeus(o, _semaforo_residuos(o), dias, cont, {}, [], hoy)
+
+    def _inventario(self):
+        return [
+            self._c("2026-11-30T07:00:00+01:00", "2026-11-24T07:00:00+01:00"),  # recogido ayer
+            self._c("2026-11-20T07:00:00+01:00"),  # 10 días: fuera de plazo
+            self._c("2026-11-20T07:00:00+01:00", fraccion="vidrio"),  # vidrio: aún en plazo
+        ]
+
+    def test_datos_congelados_no_inflan_los_fuera_de_plazo(self):
+        # Carga manual del 01/12 (última recogida conocida: 30/11) vista el 20/12
+        panel = self._panel([], self._inventario(), date(2026, 12, 20))
+        kpis = {k.etiqueta: k for k in panel.kpis}
+        assert kpis["Sin recoger en su plazo"].valor == "1"  # no 3: se calcula al 30/11
+        assert "a 30/11/2026" in kpis["Sin recoger en su plazo"].detalle
+        assert kpis["Lavados en 30 días"].valor == "1"
+        assert "a 30/11/2026" in kpis["Lavados en 30 días"].detalle
+        assert panel.aviso is not None and "hasta el 30/11/2026" in panel.aviso
+        zonas = {b.titulo: b for b in panel.bloques}["Contenedores sin recoger en su plazo"]
+        assert "a 30/11/2026" in zonas.subtitulo
+
+    def test_con_sincronizacion_diaria_no_hay_aviso(self):
+        dia = TestPanel()._dia(date(2026, 12, 19), 310, 245)
+        panel = self._panel([dia], self._inventario(), date(2026, 12, 20))
+        kpis = {k.etiqueta: k for k in panel.kpis}
+        assert panel.aviso is None
+        # Con datos al día el plazo se cuenta hasta ayer (19/12): 19 y 29 días en
+        # resto y 29 en vidrio (más de 21): los tres, fuera de plazo
+        assert kpis["Sin recoger en su plazo"].valor == "3"
+        assert "a 19/12/2026" in kpis["Sin recoger en su plazo"].detalle
+
+    def test_una_fecha_futura_erronea_no_cuenta(self):
+        cont = [*self._inventario(), self._c("2027-03-01T07:00:00+01:00")]
+        panel = self._panel([], cont, date(2026, 12, 20))
+        assert "hasta el 30/11/2026" in (panel.aviso or "")
+
+    def test_sin_fechas_se_calcula_a_hoy_sin_aviso(self):
+        panel = self._panel([], [self._c(None)], date(2026, 12, 20))
+        kpis = {k.etiqueta: k for k in panel.kpis}
+        assert panel.aviso is None
+        assert kpis["Sin recoger en su plazo"].valor == "—"

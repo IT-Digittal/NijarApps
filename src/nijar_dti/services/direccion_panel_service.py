@@ -133,6 +133,26 @@ def _fecha_iso(valor: Any) -> date | None:
     return (dt.astimezone(_MADRID) if dt.tzinfo else dt).date()
 
 
+# Días tras los que los datos de siGEUS se consideran antiguos (la sincronización
+# diaria trae los del día anterior: más de 2 días significa que no está activa).
+_DIAS_DATOS_RESIDUOS_ANTIGUOS = 2
+
+
+def fecha_datos_residuos(dias: Sequence[Any], cont: Sequence[Any], hoy: date) -> date | None:
+    """Fecha hasta la que llegan los datos de siGEUS: el último día sincronizado o
+    la recogida más reciente que conoce el inventario (la de la última carga
+    manual). Los plazos se calculan a esa fecha y no a hoy: si los datos no se
+    actualizan, un contenedor no debe aparecer «sin recoger» solo porque pasan
+    los días. Nunca después de ``hoy`` (fechas erróneas en origen)."""
+    fechas = [d.fecha for d in dias[-1:]]
+    for c in cont:
+        f = _fecha_iso((c.metadatos or {}).get("ultima_recogida"))
+        if f is not None:
+            fechas.append(f)
+    validas = [f for f in fechas if f <= hoy]
+    return max(validas) if validas else None
+
+
 def fmt_num(v: float | None, dec: int = 0) -> str:
     """Formato español: miles con punto y decimales con coma."""
     if v is None or (isinstance(v, float) and math.isnan(v)):
@@ -1936,6 +1956,7 @@ def componer_panel_residuos_sigeus(
     cont: Sequence[Any],
     zonas: dict[str, Any],
     ton: Sequence[tuple[str, float]],
+    hoy: date | None = None,
 ) -> PanelDireccion:
     """Panel de Residuos con el inventario y las recogidas reales de siGEUS.
 
@@ -1999,8 +2020,15 @@ def componer_panel_residuos_sigeus(
             kg_fr_planta[k] += float(v)
     t_ultimo = float(ultimo_planta.kg_planta) / 1000 if ultimo_planta else None
 
-    # Inventario (Excel de siGEUS + recogidas): sin recoger, lavados y sensores
-    referencia = ultimo.fecha if ultimo else datetime.now(_MADRID).date()
+    # Inventario (Excel de siGEUS + recogidas): sin recoger, lavados y sensores,
+    # calculados a la fecha de los datos (no a hoy, por si no se actualizan).
+    hoy = hoy or datetime.now(_MADRID).date()
+    fecha_datos = fecha_datos_residuos(dias, cont, hoy)
+    referencia = fecha_datos or hoy
+    a_fecha = f"a {referencia:%d/%m/%Y}"
+    datos_antiguos = (
+        fecha_datos is not None and (hoy - fecha_datos).days > _DIAS_DATOS_RESIDUOS_ANTIGUOS
+    )
     sin_recoger = lavados_30 = con_fecha = 0
     sin_recoger_zona: Counter[str] = Counter()
     sin_recoger_zid: Counter[str] = Counter()
@@ -2126,7 +2154,7 @@ def componer_panel_residuos_sigeus(
         BloquePanel(
             tipo="ranking",
             titulo="Contenedores sin recoger en su plazo",
-            subtitulo="Por zona · más de 7 días sin recoger (vidrio, más de 21)",
+            subtitulo=f"Por zona · más de 7 días sin recoger (vidrio, más de 21) · {a_fecha}",
             origen="real",
             ancho=5,
             items=[
@@ -2241,6 +2269,14 @@ def componer_panel_residuos_sigeus(
         modulo="residuos",
         titulo="Residuos · Resumen de Dirección",
         intro="Contenedores vaciados, zonas y camiones de la recogida, con los datos reales de siGEUS.",
+        aviso=(
+            f"Los datos de siGEUS llegan hasta el {referencia:%d/%m/%Y}. Los plazos de recogida y "
+            "los lavados se calculan a esa fecha. Se actualizarán solos cada día cuando esté "
+            "activa la sincronización con siGEUS (acceso por API); mientras tanto, con cada "
+            "carga manual del inventario."
+            if datos_antiguos
+            else None
+        ),
         hero=_hero(
             "residuos",
             sem,
@@ -2313,6 +2349,7 @@ def componer_panel_residuos_sigeus(
                 fmt_num(sin_recoger) if con_fecha else "—",
                 detalle=(
                     f"más de 7 días (vidrio, 21) · de {fmt_num(con_fecha)} con fecha conocida"
+                    f" · {a_fecha}"
                 ),
                 icono="alert",
                 color="gold",
@@ -2321,7 +2358,7 @@ def componer_panel_residuos_sigeus(
             kpi(
                 "Lavados en 30 días",
                 fmt_num(lavados_30),
-                detalle="contenedores con lavado registrado",
+                detalle=f"contenedores con lavado registrado · {a_fecha}",
                 icono="recycle",
                 color="sky",
             ),
