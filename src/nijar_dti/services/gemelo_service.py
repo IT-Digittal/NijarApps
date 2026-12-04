@@ -8,15 +8,24 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from nijar_dti.config import Settings, get_settings
+from nijar_dti.connectors.banderas_turismo import (
+    ZONA_HORARIA as ZONA_MADRID,
+)
+from nijar_dti.connectors.banderas_turismo import (
+    BanderasTurismoError,
+    EstadoBanderas,
+    leer_estado_banderas,
+)
 from nijar_dti.connectors.bettair import ClienteBettair, parsear_estaciones, resumen_estaciones
 from nijar_dti.connectors.openmeteo import ClienteOpenMeteo
 from nijar_dti.connectors.thingsboard import (
     CLAVES_AFORO_PARQUE,
     ClienteThingsBoard,
+    ThingsBoardError,
     parsear_aforo_parque,
     parsear_bandera,
 )
@@ -141,9 +150,24 @@ async def resumen_aire() -> ResumenAireOut:
     return ResumenAireOut(obtenido_en=datetime.now(UTC), **agregado)
 
 
-# Las banderas son públicas (las pide el tótem): una sola consulta a ThingsBoard a
-# la vez aunque lleguen muchas peticiones con la caché caducada.
+class BanderasNoDisponiblesError(RuntimeError):
+    """Ninguna fuente de banderas responde (web de Turismo ni ThingsBoard)."""
+
+
+def banderas_turismo_configurado(settings: Settings | None = None) -> bool:
+    s = settings or get_settings()
+    return bool(s.banderas_turismo_url)
+
+
+def banderas_configuradas(settings: Settings | None = None) -> bool:
+    return banderas_turismo_configurado(settings) or thingsboard_configurado(settings)
+
+
+# Las banderas son públicas (las pide el tótem): una sola consulta a la vez aunque
+# lleguen muchas peticiones con la caché caducada, y un fallo también se recuerda
+# 60 s para no tener a nadie esperando a una fuente caída.
 _cerrojo_banderas = asyncio.Lock()
+_fallo_banderas: tuple[float, str] | None = None
 
 
 async def banderas_playas() -> BanderasPlayasOut:
@@ -152,10 +176,69 @@ async def banderas_playas() -> BanderasPlayasOut:
     async with _cerrojo_banderas:
         if (hit := _cacheado("banderas")) is not None:
             return hit
-        return await _consultar_banderas()
+        global _fallo_banderas
+        if _fallo_banderas and time.monotonic() - _fallo_banderas[0] < _TTL_SEGUNDOS:
+            raise BanderasNoDisponiblesError(_fallo_banderas[1])
+        try:
+            resultado = await _consultar_banderas()
+        except BanderasNoDisponiblesError as exc:
+            _fallo_banderas = (time.monotonic(), str(exc))
+            raise
+        _fallo_banderas = None
+        _cache["banderas"] = (time.monotonic(), resultado)
+        return resultado
 
 
 async def _consultar_banderas() -> BanderasPlayasOut:
+    """Web de Turismo (la actualiza Protección Civil) y, si falla, ThingsBoard."""
+    fallos: list[str] = []
+    if banderas_turismo_configurado():
+        try:
+            return await _banderas_turismo()
+        except BanderasTurismoError as exc:
+            fallos.append(str(exc))
+    if thingsboard_configurado():
+        try:
+            return await _banderas_thingsboard()
+        except ThingsBoardError as exc:
+            fallos.append(str(exc))
+    raise BanderasNoDisponiblesError(" · ".join(fallos) or "Sin fuente de banderas configurada")
+
+
+async def _banderas_turismo(hoy: date | None = None) -> BanderasPlayasOut:
+    s = get_settings()
+    estado = await leer_estado_banderas(s.banderas_turismo_url)
+    return componer_banderas_turismo(estado, hoy or datetime.now(ZONA_MADRID).date())
+
+
+def componer_banderas_turismo(estado: EstadoBanderas, hoy: date) -> BanderasPlayasOut:
+    """Fuera del periodo del servicio ninguna bandera es la de hoy: cada playa sale
+    como ``fuera_de_temporada`` (con la última en ``estado_ultimo``) para que ni el
+    tótem ni los paneles la muestren como vigente."""
+    vigente = estado.en_servicio(hoy)
+    banderas = [
+        BanderaPlayaOut(
+            nombre=b.nombre,
+            estado=b.estado if vigente else "fuera_de_temporada",
+            estado_ultimo=None if vigente else b.estado,
+            latitud=b.latitud,
+            longitud=b.longitud,
+        )
+        for b in estado.banderas
+    ]
+    return BanderasPlayasOut(
+        fuente="turismonijar",
+        obtenido_en=datetime.now(UTC),
+        total=len(banderas),
+        banderas=banderas,
+        en_servicio=vigente,
+        periodo_servicio=estado.periodo,
+        actualizado_en=estado.actualizado_en,
+        aviso=estado.aviso if vigente else None,
+    )
+
+
+async def _banderas_thingsboard() -> BanderasPlayasOut:
     tb = _obtener_cliente()
     dispositivos = await tb.dispositivos(TIPO_BANDERAS)
     atributos = await asyncio.gather(*(tb.atributos("DEVICE", d["id"]["id"]) for d in dispositivos))
@@ -164,11 +247,7 @@ async def _consultar_banderas() -> BanderasPlayasOut:
         for d, a in zip(dispositivos, atributos, strict=True)
         if (b := parsear_bandera(d, a)) is not None
     ]
-    resultado = BanderasPlayasOut(
-        obtenido_en=datetime.now(UTC), total=len(banderas), banderas=banderas
-    )
-    _cache["banderas"] = (time.monotonic(), resultado)
-    return resultado
+    return BanderasPlayasOut(obtenido_en=datetime.now(UTC), total=len(banderas), banderas=banderas)
 
 
 async def aforo_parque() -> AforoParqueOut:

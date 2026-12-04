@@ -50,16 +50,24 @@ class MeteoActualOut(BaseModel):
 
 class BanderaPlayaOut(BaseModel):
     nombre: str
-    estado: str  # verde | amarilla | roja | sin_bandera | desconocido
+    # verde | amarilla | roja | sin_bandera | desconocido | fuera_de_temporada
+    estado: str
     latitud: float
     longitud: float
+    # Fuera de temporada: la última bandera que se puso (no es la de hoy)
+    estado_ultimo: str | None = None
 
 
 class BanderasPlayasOut(BaseModel):
-    fuente: str = "thingsboard"
+    fuente: str = "thingsboard"  # turismonijar | thingsboard
     obtenido_en: datetime
     total: int
     banderas: list[BanderaPlayaOut]
+    # False fuera del periodo del servicio de banderas: ninguna es vigente
+    en_servicio: bool = True
+    periodo_servicio: str | None = None
+    actualizado_en: datetime | None = None
+    aviso: str | None = None
 
 
 class EstacionAireOut(BaseModel):

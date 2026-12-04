@@ -51,15 +51,22 @@ async def estado(user: CurrentUser = Depends(get_current_user)) -> EstadoGemelo:
 @router.get(
     "/playas/banderas",
     response_model=BanderasPlayasOut,
-    summary="Banderas de playa en tiempo real (ThingsBoard, público)",
+    summary="Banderas de playa en tiempo real (web de Turismo · ThingsBoard, público)",
 )
 async def banderas() -> BanderasPlayasOut:
-    """Estado de la bandera de cada playa (nombre, color y posición). Público: lo
-    consume el tótem, que no tiene sesión. Caché de 60 s en el servicio."""
-    _requiere_thingsboard()
+    """Estado de la bandera de cada playa (nombre, color y posición). Fuente: la
+    web de Turismo, que actualiza Protección Civil; ThingsBoard de respaldo.
+    Fuera de la temporada del servicio de banderas ``en_servicio`` es ``false`` y
+    cada playa sale como ``fuera_de_temporada``. Público: lo consume el tótem, que
+    no tiene sesión. Caché de 60 s en el servicio."""
+    if not svc.banderas_configuradas():
+        raise HTTPException(
+            status_code=503,
+            detail="Sin fuente de banderas (BANDERAS_TURISMO_URL o THINGSBOARD_*)",
+        )
     try:
         return await svc.banderas_playas()
-    except ThingsBoardError as exc:
+    except svc.BanderasNoDisponiblesError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 

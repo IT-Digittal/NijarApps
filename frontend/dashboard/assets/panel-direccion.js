@@ -652,7 +652,10 @@ async function pintarVivo(el) {
     mini.push({ valor: tmax != null ? Math.round(tmax) + "° / " + Math.round(tmin) + "°" : (meteo.temperatura_c != null ? Math.round(meteo.temperatura_c) + "°" : "—"), texto: "Hoy · " + (meteo.descripcion || "") });
     if (meteo.viento_kmh != null) mini.push({ valor: nf(meteo.viento_kmh) + " km/h", texto: "Viento" + (meteo.viento_cardinal ? " " + meteo.viento_cardinal : "") });
   }
-  if (banderas && Array.isArray(banderas.banderas) && banderas.banderas.length) {
+  if (banderas && banderas.en_servicio === false) {
+    /* Fuera de temporada: la última bandera de cada playa no es la de hoy */
+    mini.push({ valor: "Fuera de temporada", texto: "Banderas de playa" + (banderas.periodo_servicio ? " · " + banderas.periodo_servicio.toLowerCase() : "") });
+  } else if (banderas && Array.isArray(banderas.banderas) && banderas.banderas.length) {
     const verdes = banderas.banderas.filter((b) => b.estado === "verde").length;
     mini.push({ valor: verdes + " / " + banderas.banderas.length, texto: "Playas con bandera verde" });
   }
