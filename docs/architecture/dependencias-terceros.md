@@ -19,7 +19,6 @@ Inventario de componentes de software de terceros utilizados en la plataforma DT
 | paho-mqtt | ≥ 2.0 | EPL-2.0 / EDL | Cliente MQTT |
 | structlog | ≥ 24.1 | Apache 2.0 / MIT | Logging estructurado |
 | httpx | ≥ 0.27 | BSD-3 | Cliente HTTP |
-| orjson | ≥ 3.9 | Apache 2.0 / MIT | Serialización JSON eficiente |
 
 ## Infraestructura
 
