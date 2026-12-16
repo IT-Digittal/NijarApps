@@ -234,6 +234,7 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> ORJSON
         403: "FORBIDDEN",
         404: "NOT_FOUND",
         409: "CONFLICT",
+        413: "PAYLOAD_TOO_LARGE",
         422: "VALIDATION_ERROR",
         429: "RATE_LIMIT",
         500: "INTERNAL_ERROR",

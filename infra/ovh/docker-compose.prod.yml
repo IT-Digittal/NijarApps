@@ -37,6 +37,10 @@ services:
     environment:
       DOMINIO: ${DOMINIO:?definir DOMINIO en .env (ej. dti.nijar.es)}
       ACME_EMAIL: ${ACME_EMAIL:?definir ACME_EMAIL en .env}
+      # Entorno de pruebas para integradores (ver servicio api-pruebas). Sin
+      # DOMINIO_PRUEBAS se queda en pruebas.localhost (inaccesible desde fuera).
+      DOMINIO_PRUEBAS: ${DOMINIO_PRUEBAS:-pruebas.localhost}
+      PRUEBAS_IPS: ${PRUEBAS_IPS:-20.76.12.63}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -221,6 +225,34 @@ services:
     deploy:
       resources:
         limits: { memory: 6G }
+    networks:
+      - nijar-net
+
+  # Entorno de pruebas para integradores externos (p. ej. el envío del
+  # telecontrol de Aqualia): misma imagen que producción, con su propia base de
+  # datos (nijar_pruebas), su propio .env.pruebas y su subdominio
+  # (DOMINIO_PRUEBAS), que Caddy solo abre a las IP de PRUEBAS_IPS. Se activa
+  # con COMPOSE_PROFILES=pruebas en .env. Runbook:
+  # docs/integraciones/runbook-agua-aqualia.md
+  api-pruebas:
+    image: nijar-dti-api:prod
+    container_name: nijar-dti-api-pruebas
+    restart: unless-stopped
+    profiles: ["pruebas"]
+    env_file:
+      - path: .env.pruebas
+        required: false
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn nijar_dti.main:app --host 0.0.0.0 --port 8000 --workers 1"
+    deploy:
+      resources:
+        limits: { memory: 768M }
     networks:
       - nijar-net
 
