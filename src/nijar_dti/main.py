@@ -12,7 +12,6 @@ from contextlib import asynccontextmanager, suppress
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import ORJSONResponse
 
 from nijar_dti.api.v1.router import api_router
 from nijar_dti.config import get_settings
@@ -23,6 +22,7 @@ from nijar_dti.core.metrics import (
     metrics_endpoint,
     metrics_loop,
 )
+from nijar_dti.core.respuesta_json import RespuestaJSON
 from nijar_dti.schemas.common import APIError
 
 settings = get_settings()
@@ -128,7 +128,7 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url="/redoc",
     openapi_url="/openapi.json",
-    default_response_class=ORJSONResponse,
+    default_response_class=RespuestaJSON,
     lifespan=lifespan,
 )
 
@@ -227,7 +227,7 @@ else:
 
 
 @app.exception_handler(HTTPException)
-async def http_exception_handler(request: Request, exc: HTTPException) -> ORJSONResponse:
+async def http_exception_handler(request: Request, exc: HTTPException) -> RespuestaJSON:
     code = {
         400: "BAD_REQUEST",
         401: "UNAUTHORIZED",
@@ -241,29 +241,29 @@ async def http_exception_handler(request: Request, exc: HTTPException) -> ORJSON
         503: "SERVICE_UNAVAILABLE",
     }.get(exc.status_code, "ERROR")
     body = APIError(code=code, message=str(exc.detail))
-    return ORJSONResponse(status_code=exc.status_code, content=body.model_dump())
+    return RespuestaJSON(status_code=exc.status_code, content=body.model_dump())
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(
     request: Request, exc: RequestValidationError
-) -> ORJSONResponse:
+) -> RespuestaJSON:
     body = APIError(
         code="VALIDATION_ERROR",
         message="La petición no cumple el esquema esperado",
         details={"errors": exc.errors()},
     )
-    return ORJSONResponse(status_code=422, content=body.model_dump())
+    return RespuestaJSON(status_code=422, content=body.model_dump())
 
 
 @app.exception_handler(Exception)
-async def unhandled_exception_handler(request: Request, exc: Exception) -> ORJSONResponse:
+async def unhandled_exception_handler(request: Request, exc: Exception) -> RespuestaJSON:
     logger.exception("Error no controlado", path=str(request.url), error=str(exc))
     body = APIError(
         code="INTERNAL_ERROR",
         message="Error interno del servicio",
     )
-    return ORJSONResponse(status_code=500, content=body.model_dump())
+    return RespuestaJSON(status_code=500, content=body.model_dump())
 
 
 @app.get("/", include_in_schema=False)
