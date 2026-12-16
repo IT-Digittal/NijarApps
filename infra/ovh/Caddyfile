@@ -33,3 +33,30 @@
 
 	reverse_proxy api:8000
 }
+
+# =============================================================
+# Entorno de pruebas para integradores externos (Aqualia…)
+# =============================================================
+# Sirve el contenedor api-pruebas (base de datos aparte). Solo
+# admite las IP de PRUEBAS_IPS (separadas por espacios); el resto
+# recibe 403. El DNS de DOMINIO_PRUEBAS debe apuntar al VPS.
+{$DOMINIO_PRUEBAS} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+
+	@fuera not remote_ip {$PRUEBAS_IPS}
+	respond @fuera "Acceso restringido al entorno de pruebas" 403
+
+	@metrics path /metrics
+	respond @metrics 403
+
+	reverse_proxy api-pruebas:8000
+}

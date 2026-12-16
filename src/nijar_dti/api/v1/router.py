@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from nijar_dti.api.v1 import (
+    agua_telecontrol,
     auth,
     campanas,
     chatbot,
@@ -59,3 +60,6 @@ api_router.include_router(cobertura.router, prefix="/cobertura", tags=["cobertur
 api_router.include_router(documentos.router, prefix="/documentos", tags=["documentos"])
 api_router.include_router(normativa.router, prefix="/normativa", tags=["normativa"])
 api_router.include_router(publicidad.router, prefix="/publicidad", tags=["publicidad"])
+api_router.include_router(
+    agua_telecontrol.router, prefix="/agua/telecontrol", tags=["agua-telecontrol"]
+)

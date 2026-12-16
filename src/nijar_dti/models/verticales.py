@@ -10,7 +10,18 @@ from datetime import date, datetime
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Date, DateTime, Index, Numeric, String
+from sqlalchemy import (
+    JSON,
+    BigInteger,
+    Date,
+    DateTime,
+    Float,
+    Index,
+    Numeric,
+    String,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -47,6 +58,53 @@ class SectorAgua(Base, TimestampMixin):
         String(30), default=EstadoVertical.OPERATIVO, index=True
     )
     metadatos: Mapped[dict | None] = mapped_column(JSON, default=None)
+
+
+class PuntoAgua(Base, TimestampMixin):
+    """Punto del telecontrol del agua (depósito, sector, bombeo…) que envía Aqualia.
+
+    ``codigo`` es el identificador del punto en el SCADA de Aqualia; las lecturas
+    lo referencian. ``variables`` lista las señales del punto con su unidad.
+    """
+
+    __tablename__ = "agua_puntos"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default_factory=uuid4, init=False
+    )
+    codigo: Mapped[str] = mapped_column(String(80), unique=True, index=True)
+    nombre: Mapped[str] = mapped_column(String(200), default="")
+    tipo: Mapped[str] = mapped_column(String(40), default="otro", index=True)
+    latitud: Mapped[float | None] = mapped_column(Float, default=None)
+    longitud: Mapped[float | None] = mapped_column(Float, default=None)
+    variables: Mapped[list | None] = mapped_column(JSON, default=None)
+    origen: Mapped[str] = mapped_column(String(30), default="aqualia")
+    metadatos: Mapped[dict | None] = mapped_column(JSON, default=None)
+
+
+class LecturaAgua(Base):
+    """Lectura de una señal del telecontrol (nivel, caudal, presión…).
+
+    Una lectura es única por punto, variable y momento: si llega otra vez no se
+    duplica (se actualiza si cambió el valor). Alto volumen: clave ``BigInteger``.
+    """
+
+    __tablename__ = "agua_lecturas"
+    __table_args__ = (
+        UniqueConstraint("punto_codigo", "variable", "momento", name="uq_agua_lecturas_clave"),
+        Index("ix_agua_lecturas_momento", "momento"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True, init=False)
+    punto_codigo: Mapped[str] = mapped_column(String(80), index=True)
+    variable: Mapped[str] = mapped_column(String(40))
+    valor: Mapped[float] = mapped_column(Float)
+    momento: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    unidad: Mapped[str] = mapped_column(String(20), default="")
+    calidad: Mapped[str | None] = mapped_column(String(20), default=None)
+    recibido_en: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), init=False
+    )
 
 
 # ----------------------------------------------------------------- RESIDUOS

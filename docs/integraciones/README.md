@@ -30,6 +30,7 @@ cómo **verificarla**. El catálogo completo de fuentes está en
 | **Analítica web** (Google Analytics 4) | 🟡 | Dashboard «Eficacia digital»; informe mensual | [runbook](runbook-ga4.md) | `python -m scripts.verificar_ga4` |
 | **Calidad del aire y meteo** (Bettair) | 🟡 | `/api/v1/gemelo/aire/resumen`, `/gemelo/aire/estaciones` | — | Requiere `BETTAIR_CLIENT_ID/SECRET` (los gestiona Bettair) |
 | **RSU y limpieza viaria** (siGEUS · Distromel) | 🟡 | `/verticales/residuos/recogidas` (recogidas diarias y toneladas en planta) y contenedores reales en `/verticales/residuos/*` | [runbook](runbook-sigeus-distromel.md) | `python -m scripts.verificar_sigeus` (requiere `SIGEUS_USUARIO/PASSWORD`) |
+| **Telecontrol del agua** (SCADA de Aqualia; envío push) | 🟡 API lista · ⏳ envío de Aqualia | `POST /api/v1/agua/telecontrol/lecturas`, `PUT /puntos`, `GET /estado` (clave `X-API-Key` + IP); entorno de pruebas `pruebas.nijar.digittal.es` | [runbook](runbook-agua-aqualia.md) · [especificación](api-agua-telecontrol.md) | `curl -H "X-API-Key: …" https://<dominio>/api/v1/agua/telecontrol/estado` (desde una IP autorizada) |
 | **Inventario Municipal de Bienes** (DWG del Ayuntamiento) | ✅ | Capas `inventario_*` del gemelo (`/api/v1/geo/capas`) | [runbook](runbook-inventario-bienes.md) | `scripts/importar_inventario.sh inventario.zip --dry-run` |
 | **Ortofotos históricas** (IGN PNOA histórico + Junta de Andalucía REDIAM/IECA) | 🟢 IGN · 🟡 Junta | `/api/v1/gemelo/ortofotos-historicas` (selector «Ortofoto histórica» del Gemelo vivo 2D) | ver detalle abajo | `docker exec -i nijar-dti-api python - < scripts/verificar_ortofotos.py` |
 | **Consumo eléctrico** (Datadis) | 🟡 público · ⏳ privado | `/api/v1/verticales/energia/municipio`, `/energia/suministros/{cups}/curva`, `/energia/datadis/estado` | [runbook](runbook-datadis.md) | `python -m scripts.verificar_datadis` (datos públicos sin usuario; privada con `DATADIS_USUARIO/PASSWORD`) |
@@ -161,6 +162,17 @@ descargas en planta (`api/Cmn/LandfillInputs/GetListAsync`, báscula de planta,
 histórico mensual `residuos.toneladas`). Falta el **usuario técnico de solo
 lectura (sin 2FA)**; con él se activa solo.
 → [runbook-sigeus-distromel.md](runbook-sigeus-distromel.md)
+
+### Telecontrol del agua · Aqualia · 🟡
+A diferencia del resto, **Aqualia nos envía** los datos: catálogo de puntos y
+lecturas (cada 15 min, más el histórico de su SCADA) a una API REST propia con
+clave `X-API-Key` y filtro por su IP (`20.76.12.63`). Lecturas idempotentes por
+punto + variable + momento (un reenvío no duplica) y lotes parciales (las
+válidas se guardan y las demás vuelven con el motivo). Entorno de pruebas
+aislado en `pruebas.nijar.digittal.es` (BD `nijar_pruebas`, solo sus IP).
+Pendiente: lista de puntos y señales (reunión del 18/12/2026) y conectarlo a la
+vertical Agua.
+→ [runbook-agua-aqualia.md](runbook-agua-aqualia.md) · [especificación](api-agua-telecontrol.md)
 
 ---
 

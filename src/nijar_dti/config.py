@@ -163,6 +163,14 @@ class Settings(BaseSettings):
     # Civil). Fuente principal; ThingsBoard queda de respaldo. Vacío la desactiva.
     banderas_turismo_url: str = "https://turismonijar.es/estado-de-las-banderas/"
 
+    # Telecontrol del agua (Aqualia envía las lecturas a /agua/telecontrol). Clave
+    # exclusiva del emisor en la cabecera X-API-Key (mín. 32 caracteres; vacía =
+    # recepción desactivada) e IP de origen permitidas, separadas por comas
+    # (vacío = sin filtro por IP). Cada entorno (producción, pruebas) tiene la suya.
+    agua_telecontrol_clave: str = ""
+    agua_telecontrol_ips: str = ""
+    agua_telecontrol_max_lecturas: int = 5000
+
     # --- Residuos y limpieza viaria: siGEUS (Plataforma Distromel, contrata RSU) ---
     # Acceso de lectura al backend de https://web.sigeus.net. Sin usuario y
     # contraseña, la fuente FD-116 sigue «pendiente de acceso» y no se llama.
