@@ -1,0 +1,502 @@
+"""Sincronización de la telegestión WeLight (SOL-X) con la vertical de Alumbrado (fase 2a).
+
+Qué guarda, para los cuadros de WeLight que casan por nombre con el inventario
+(``CuadroMando.metadatos.nombre_welight``):
+
+- **Comunicaciones** (``/control/``, cada hora): ``metadatos.welight`` de cada
+  cuadro con su id en WeLight, el equipo, la última comunicación y si está en
+  línea (comunicó en los últimos ``WELIGHT_UMBRAL_COMUNICACION_MIN`` minutos).
+  Cada pérdida o recuperación de la comunicación queda en «Registros».
+- **Consumo diario y horario** (``/energy/``, cada día; histórico con
+  ``/metrics/`` y el contador ``Ene``): tabla ``alumbrado_energia_diaria``.
+- **Alarmas** (``/alarms/events/``, cada 5 minutos, una vez por ventana): cada
+  alarma que salta o se resuelve, en «Registros» (``origen = "welight"``), y las
+  activas en ``metadatos.welight.alarmas``.
+
+No cambia ``CuadroMando.comunicaciones`` ni ``estado``: la UCA mide por cuadro,
+no por punto de luz, y el panel aún interpreta «con telemetría» como telemetría
+punto a punto. Eso llega en la fase 2b, junto con su presentación en el panel.
+
+Todo está apagado hasta ``WELIGHT_SINCRONIZAR=true``, que solo debe activarse
+cuando SOL-X migre los equipos reales de Níjar. Las funciones escriben en la
+sesión sin confirmar: quien llama decide (``commit`` o ``rollback`` en la
+vista previa).
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import func, select, text
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from nijar_dti.config import Settings, get_settings
+from nijar_dti.connectors.welight import (
+    ClienteWeLight,
+    ComunicacionCuadro,
+    EventoAlarma,
+    energia_por_dia,
+    horas_encendido,
+    normalizar_nombre,
+)
+from nijar_dti.core.logging import get_logger
+from nijar_dti.models.alumbrado import CuadroMando, EnergiaCuadroDiaria
+from nijar_dti.models.registro_vertical import RegistroVertical
+from nijar_dti.services import registros_service
+from nijar_dti.services.welight_service import (
+    crear_cliente,
+    resolver_organizacion,
+    welight_configurado,
+)
+
+logger = get_logger(__name__)
+
+ZONA = ZoneInfo("Europe/Madrid")
+ORIGEN = "welight"
+VENTANA_SEGUNDOS = 300
+_CERROJO = 24_002_026  # pg_try_advisory_xact_lock: un solo proceso sincroniza a la vez
+
+# Tipos de alarma de WeLight en español (los que no estén, con su nombre original).
+TIPOS_ALARMA = {
+    "Power Deviation": "Desviación de potencia",
+    "Voltage Deviation": "Desviación de tensión",
+    "Reactive Power Deviation": "Desviación de potencia reactiva",
+    "Alternating Current Input": "Fallo de alimentación (entrada de corriente alterna)",
+    "Unexpected ON": "Encendido fuera de horario",
+    "Unexpected OFF": "Apagado inesperado",
+    "UCA failure communication": "Fallo de comunicación de la UCA",
+    "PTP Alarms": "Alarma de punto de luz",
+    "PTP communication failure": "Fallo de comunicación de punto de luz",
+    "UL-BASIC": "Alarma básica de punto de luz",
+}
+# Alarmas que dejan calles a oscuras o sin control: críticas.
+ALARMAS_CRITICAS = {"Unexpected OFF", "Alternating Current Input", "UCA failure communication"}
+
+
+def sincronizacion_activa(settings: Settings | None = None) -> bool:
+    s = settings or get_settings()
+    return welight_configurado(s) and s.welight_sincronizar
+
+
+def tipo_alarma_es(tipo: str | None) -> str:
+    if not tipo:
+        return "Alarma"
+    if tipo.startswith("Digital Input"):
+        return "Entrada digital " + tipo.removeprefix("Digital Input").strip()
+    return TIPOS_ALARMA.get(tipo, tipo)
+
+
+# ---------------------------------------------------------------- cuadros ----
+async def _cuadros(db: AsyncSession) -> list[CuadroMando]:
+    return list((await db.execute(select(CuadroMando))).scalars().all())
+
+
+def _meta(q: CuadroMando) -> dict[str, Any]:
+    return dict(q.metadatos) if isinstance(q.metadatos, dict) else {}
+
+
+def _welight(q: CuadroMando) -> dict[str, Any]:
+    w = _meta(q).get("welight")
+    return dict(w) if isinstance(w, dict) else {}
+
+
+def _poner_welight(q: CuadroMando, datos: dict[str, Any]) -> None:
+    # Diccionario nuevo: SQLAlchemy no detecta cambios dentro de un JSON mutado.
+    q.metadatos = {**_meta(q), "welight": datos}
+
+
+def _por_nombre(cuadros: list[CuadroMando]) -> dict[str, CuadroMando]:
+    """{nombre normalizado en WeLight: cuadro} (``metadatos.nombre_welight`` o el nombre)."""
+    return {normalizar_nombre(str(_meta(q).get("nombre_welight") or q.nombre)): q for q in cuadros}
+
+
+def emparejar(
+    cuadros: list[CuadroMando], welight: list[ComunicacionCuadro]
+) -> dict[int, CuadroMando]:
+    """{id WeLight: cuadro} por nombre normalizado (solo cuadros PANEL)."""
+    por_nombre = _por_nombre(cuadros)
+    pares: dict[int, CuadroMando] = {}
+    for c in welight:
+        if c.tipo == "PANEL" and (q := por_nombre.get(normalizar_nombre(c.nombre))) is not None:
+            pares[c.id] = q
+    return pares
+
+
+def _por_id_welight(cuadros: list[CuadroMando]) -> dict[int, CuadroMando]:
+    salida = {}
+    for q in cuadros:
+        wid = _welight(q).get("id")
+        if isinstance(wid, int):
+            salida[wid] = q
+    return salida
+
+
+# --------------------------------------------------------- comunicaciones ----
+async def sincronizar_comunicaciones(
+    db: AsyncSession,
+    cliente: ClienteWeLight,
+    org_id: int,
+    *,
+    umbral_min: float | None = None,
+    ahora: datetime | None = None,
+) -> dict[str, Any]:
+    umbral = (
+        umbral_min if umbral_min is not None else get_settings().welight_umbral_comunicacion_min
+    )
+    ahora = ahora or datetime.now(UTC)
+    welight = await cliente.comunicaciones(org_id)
+    cuadros = await _cuadros(db)
+    pares = emparejar(cuadros, welight)
+    por_id = {c.id: c for c in welight}
+    en_linea = perdidas = recuperadas = 0
+    for wid, q in pares.items():
+        c = por_id[wid]
+        ahora_en_linea = c.en_linea(umbral, ahora)
+        antes = _welight(q)
+        previo = antes.get("en_linea")
+        _poner_welight(
+            q,
+            {
+                **antes,
+                "id": wid,
+                "dispositivo": c.dispositivo,
+                "ultima_comunicacion": c.ultima.isoformat() if c.ultima else None,
+                "en_linea": ahora_en_linea,
+                "revisado": ahora.isoformat(),
+            },
+        )
+        en_linea += ahora_en_linea
+        if previo is None or previo == ahora_en_linea:
+            continue  # primera vez o sin cambios: no hay transición que registrar
+        if ahora_en_linea:
+            recuperadas += 1
+            mensaje = f"Cuadro {q.codigo} · {q.nombre}: recupera la comunicación"
+            severidad = "info"
+        else:
+            perdidas += 1
+            desde = c.ultima.astimezone(ZONA).strftime("%d/%m %H:%M") if c.ultima else "nunca"
+            mensaje = f"Cuadro {q.codigo} · {q.nombre}: sin comunicación (última: {desde})"
+            severidad = "aviso"
+        await registros_service.registrar(
+            db,
+            "alumbrado",
+            "estado",
+            mensaje,
+            severidad=severidad,
+            activo_codigo=q.codigo,
+            activo_nombre=q.nombre,
+            origen=ORIGEN,
+            datos={"welight_id": wid, "en_linea": ahora_en_linea},
+            momento=ahora,
+        )
+    return {
+        "cuadros_welight": sum(1 for c in welight if c.tipo == "PANEL"),
+        "emparejados": len(pares),
+        "en_linea": en_linea,
+        "sin_comunicacion": len(pares) - en_linea,
+        "perdidas": perdidas,
+        "recuperadas": recuperadas,
+    }
+
+
+# ------------------------------------------------------------------ energía --
+async def guardar_energia(
+    db: AsyncSession,
+    cuadro: CuadroMando,
+    welight_id: int | None,
+    fecha: date,
+    kwh: float | None,
+    kvarh: float | None,
+    horas: list[float | None],
+) -> None:
+    valores = {
+        "cuadro_codigo": cuadro.codigo,
+        "fecha": fecha,
+        "welight_id": welight_id,
+        "kwh": kwh,
+        "kvarh": kvarh,
+        "horas": horas,
+        "horas_encendido": horas_encendido(horas),
+        "origen": ORIGEN,
+    }
+    sentencia = insert(EnergiaCuadroDiaria).values(id=func.gen_random_uuid(), **valores)
+    actualizar = {k: sentencia.excluded[k] for k in valores if k not in ("cuadro_codigo", "fecha")}
+    await db.execute(
+        sentencia.on_conflict_do_update(
+            constraint="uq_alumbrado_energia_cuadro_dia",
+            set_={**actualizar, "updated_at": func.now()},
+        )
+    )
+
+
+async def sincronizar_energia(
+    db: AsyncSession, cliente: ClienteWeLight, org_id: int
+) -> dict[str, Any]:
+    """Consumo de ayer de cada cuadro (``/energy/``)."""
+    dia = await cliente.energia_ayer(org_id)
+    if not dia.fecha:
+        return {"fecha": None, "guardados": 0, "sin_dato": 0, "sin_pareja": 0}
+    fecha = date.fromisoformat(dia.fecha)
+    cuadros = await _cuadros(db)
+    por_id = _por_id_welight(cuadros)
+    por_nombre = _por_nombre(cuadros)
+    guardados = sin_dato = sin_pareja = 0
+    kwh_total = 0.0
+    for c in dia.cuadros:
+        q = por_id.get(c.id) or por_nombre.get(normalizar_nombre(c.nombre))
+        if q is None:
+            sin_pareja += 1
+            continue
+        if c.kwh is None:
+            sin_dato += 1
+            continue
+        await guardar_energia(db, q, c.id, fecha, c.kwh, c.kvarh, [h.kwh for h in c.horas])
+        guardados += 1
+        kwh_total += c.kwh
+    return {
+        "fecha": dia.fecha,
+        "guardados": guardados,
+        "sin_dato": sin_dato,
+        "sin_pareja": sin_pareja,
+        "kwh_total": round(kwh_total, 1),
+    }
+
+
+async def rellenar_energia(
+    db: AsyncSession,
+    cliente: ClienteWeLight,
+    org_id: int,
+    desde: date,
+    hasta: date,
+    *,
+    codigos: list[str] | None = None,
+    max_llamadas: int = 500,
+) -> dict[str, Any]:
+    """Histórico diario desde el contador ``Ene`` (``/metrics/``, tramos de 7 días).
+
+    Una llamada por cuadro y semana: 190 cuadros × 1 mes ≈ 950 llamadas. Se
+    detiene antes de superar ``max_llamadas``.
+    """
+    if hasta < desde:
+        raise ValueError("La fecha final es anterior a la inicial")
+    welight = await cliente.comunicaciones(org_id)
+    pares = emparejar(await _cuadros(db), welight)
+    if codigos:
+        pares = {w: q for w, q in pares.items() if q.codigo in set(codigos)}
+    tramos = []
+    inicio = desde
+    while inicio <= hasta:
+        fin = min(inicio + timedelta(days=6), hasta)
+        tramos.append((inicio, fin))
+        inicio = fin + timedelta(days=1)
+    necesarias = len(pares) * len(tramos)
+    if necesarias > max_llamadas:
+        raise ValueError(
+            f"Harían falta {necesarias} llamadas ({len(pares)} cuadros × {len(tramos)} semanas); "
+            f"el máximo es {max_llamadas}: acotar fechas o cuadros, o subir --max-llamadas"
+        )
+    dias_guardados = 0
+    cuadros_con_dato = 0
+    for wid, q in pares.items():
+        lecturas: list[tuple[int, float]] = []
+        for ini, fin in tramos:
+            # 10 minutos antes: la primera lectura del día necesita la anterior para restar
+            desde_ts = int(datetime.combine(ini, time(0), ZONA).timestamp()) - 600
+            hasta_ts = int(datetime.combine(fin + timedelta(days=1), time(0), ZONA).timestamp())
+            series = await cliente.metricas(wid, ["Ene"], desde_ts=desde_ts, hasta_ts=hasta_ts)
+            lecturas.extend(series.get("Ene") or [])
+        por_dia = energia_por_dia(lecturas, ZONA)
+        guardados = 0
+        for dia, (kwh, horas) in por_dia.items():
+            if desde <= dia <= hasta and any(v is not None for v in horas):
+                await guardar_energia(db, q, wid, dia, kwh, None, horas)
+                guardados += 1
+        dias_guardados += guardados
+        cuadros_con_dato += guardados > 0
+    return {
+        "desde": desde.isoformat(),
+        "hasta": hasta.isoformat(),
+        "cuadros": len(pares),
+        "cuadros_con_dato": cuadros_con_dato,
+        "dias_guardados": dias_guardados,
+        "llamadas": necesarias,
+    }
+
+
+# ------------------------------------------------------------------ alarmas --
+def clave_evento(e: EventoAlarma) -> str:
+    momento = e.momento.isoformat() if e.momento else ""
+    return f"{e.setup_id}|{e.activo_id}|{e.evento}|{momento}"
+
+
+async def _claves_registradas(db: AsyncSession, claves: list[str]) -> set[str]:
+    if not claves:
+        return set()
+    clave_col = RegistroVertical.datos["clave"].as_string()
+    filas = await db.execute(
+        select(clave_col).where(
+            RegistroVertical.vertical == "alumbrado",
+            RegistroVertical.origen == ORIGEN,
+            clave_col.in_(claves),
+        )
+    )
+    return {str(c) for c in filas.scalars().all() if c}
+
+
+async def procesar_eventos(
+    db: AsyncSession, cliente: ClienteWeLight, org_id: int
+) -> dict[str, Any]:
+    """Alarmas de la última ventana cerrada → «Registros» y alarmas activas por cuadro."""
+    ventana = await cliente.eventos_alarmas(org_id)
+    cuadros = await _cuadros(db)
+    por_id = _por_id_welight(cuadros)
+    por_nombre = _por_nombre(cuadros)
+    ya = await _claves_registradas(db, [clave_evento(e) for e in ventana.eventos])
+    nuevos = repetidos = 0
+    for e in ventana.eventos:
+        clave = clave_evento(e)
+        if clave in ya:
+            repetidos += 1
+            continue
+        ya.add(clave)
+        q = (por_id.get(e.activo_id) if e.activo_id is not None else None) or por_nombre.get(
+            normalizar_nombre(e.activo_nombre)
+        )
+        tipo = tipo_alarma_es(e.tipo)
+        donde = f"Cuadro {q.codigo} · {q.nombre}" if q else (e.activo_nombre or "Activo sin nombre")
+        if e.evento == "cleared":
+            mensaje, severidad = f"{donde}: se resuelve «{tipo}»", "info"
+        else:
+            severidad = "critico" if e.tipo in ALARMAS_CRITICAS else "aviso"
+            mensaje = f"{donde}: {tipo}"
+        await registros_service.registrar(
+            db,
+            "alumbrado",
+            "alarma",
+            mensaje,
+            severidad=severidad,
+            activo_codigo=q.codigo if q else None,
+            activo_nombre=q.nombre if q else e.activo_nombre,
+            origen=ORIGEN,
+            datos={
+                "clave": clave,
+                "evento": e.evento,
+                "tipo": e.tipo,
+                "alias": e.alias,
+                "welight_activo": e.activo_id,
+                "activada": e.activada.isoformat() if e.activada else None,
+                "resuelta": e.resuelta.isoformat() if e.resuelta else None,
+            },
+            momento=e.momento,
+        )
+        nuevos += 1
+        if q is not None:
+            w = _welight(q)
+            activas = [a for a in w.get("alarmas") or [] if a != tipo]
+            if e.evento != "cleared":
+                activas.append(tipo)
+            _poner_welight(q, {**w, "alarmas": activas})
+    return {
+        "inicio": ventana.inicio.isoformat() if ventana.inicio else None,
+        "fin": ventana.fin.isoformat() if ventana.fin else None,
+        "eventos": len(ventana.eventos),
+        "nuevos": nuevos,
+        "repetidos": repetidos,
+    }
+
+
+# -------------------------------------------------------------------- bucle --
+@dataclass
+class EstadoBucle:
+    ultima_ventana: datetime | None = None  # fin de la última ventana procesada
+    ultima_hora_comunicaciones: datetime | None = None
+    ultimo_dia_energia: date | None = None
+    org_id: int | None = None  # se resuelve una vez: ahorra una llamada cada 5 minutos
+
+
+def segundos_hasta_tick(ahora: datetime, margen: int = 30) -> float:
+    """Hasta el siguiente cierre de ventana de 5 min (UTC) más un margen."""
+    epoch = ahora.timestamp()
+    siguiente = (int(epoch) // VENTANA_SEGUNDOS + 1) * VENTANA_SEGUNDOS + margen
+    if siguiente - VENTANA_SEGUNDOS > epoch:  # aún dentro del margen de la ventana actual
+        siguiente -= VENTANA_SEGUNDOS
+    return max(siguiente - epoch, 1.0)
+
+
+async def tick(
+    db: AsyncSession,
+    estado: EstadoBucle,
+    *,
+    cliente: ClienteWeLight | None = None,
+    ahora: datetime | None = None,
+) -> dict[str, Any]:
+    """Una vuelta del bucle: alarmas siempre; comunicaciones cada hora; energía una vez al día.
+
+    Presupuesto: 288 llamadas/día de alarmas + 24 de comunicaciones + 1–2 de energía.
+    """
+    s = get_settings()
+    ahora = ahora or datetime.now(UTC)
+    cliente = cliente or crear_cliente(s)
+    if estado.org_id is None:
+        estado.org_id, _ = await resolver_organizacion(cliente, s)
+    org_id = estado.org_id
+    hecho: dict[str, Any] = {}
+
+    hecho["alarmas"] = await procesar_eventos(db, cliente, org_id)
+    inicio = hecho["alarmas"]["inicio"]
+    if estado.ultima_ventana and inicio and datetime.fromisoformat(inicio) > estado.ultima_ventana:
+        desde_h = estado.ultima_ventana.astimezone(ZONA)
+        hasta_h = datetime.fromisoformat(inicio).astimezone(ZONA)
+        perdida = f"{desde_h:%d/%m %H:%M}–{hasta_h:%H:%M}"
+        await registros_service.registrar(
+            db,
+            "alumbrado",
+            "sistema",
+            f"Telegestión WeLight: no se leyeron las alarmas de {perdida}",
+            severidad="aviso",
+            origen=ORIGEN,
+        )
+        hecho["alarmas"]["ventana_perdida"] = perdida
+    if hecho["alarmas"]["fin"]:
+        estado.ultima_ventana = datetime.fromisoformat(hecho["alarmas"]["fin"])
+
+    hora = ahora.replace(minute=0, second=0, microsecond=0)
+    if estado.ultima_hora_comunicaciones != hora:
+        hecho["comunicaciones"] = await sincronizar_comunicaciones(db, cliente, org_id, ahora=ahora)
+        estado.ultima_hora_comunicaciones = hora
+
+    local = ahora.astimezone(ZONA)
+    if local.hour >= s.welight_hora_energia and estado.ultimo_dia_energia != local.date():
+        hecho["energia"] = await sincronizar_energia(db, cliente, org_id)
+        estado.ultimo_dia_energia = local.date()
+    hecho["llamadas"] = cliente.llamadas
+    return hecho
+
+
+async def sincronizacion_loop() -> None:
+    """Cada 5 minutos (al cerrar la ventana de alarmas), si la sincronización está activa."""
+    from nijar_dti.core.database import AsyncSessionLocal
+
+    estado = EstadoBucle()
+    while True:
+        await asyncio.sleep(segundos_hasta_tick(datetime.now(UTC)))
+        if not sincronizacion_activa():
+            continue
+        try:
+            async with AsyncSessionLocal() as db:
+                libre = (
+                    await db.execute(text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": _CERROJO})
+                ).scalar()
+                if not libre:
+                    continue  # otro proceso (otro worker de uvicorn) ya está en ello
+                hecho = await tick(db, estado)
+                await db.commit()
+            if any(k in hecho for k in ("comunicaciones", "energia")) or hecho["alarmas"]["nuevos"]:
+                logger.info("Sincronización WeLight", **hecho)
+        except Exception as exc:  # noqa: BLE001 — el bucle no debe morir
+            logger.warning("Sincronización WeLight fallida", error=str(exc)[:300])

@@ -6,10 +6,11 @@ potencia, estado operativo, comunicaciones y consumo. Es la fuente de los
 KPIs de disponibilidad, eficiencia energética y ahorro de la vertical.
 """
 
+from datetime import date
 from enum import StrEnum
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, Index, Numeric, String
+from sqlalchemy import JSON, Date, Index, Integer, Numeric, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -116,3 +117,29 @@ class Luminaria(Base, TimestampMixin):
         Index("ix_luminarias_zona_estado", "zona_id", "estado"),
         Index("ix_luminarias_tecnologia", "tecnologia"),
     )
+
+
+class EnergiaCuadroDiaria(Base, TimestampMixin):
+    """Consumo de un día de un cuadro de mando medido por su telegestión (WeLight).
+
+    ``horas`` = kWh de cada hora local (24; 23 o 25 en los cambios de hora;
+    ``None`` sin dato). ``horas_encendido`` = horas con consumo apreciable.
+    """
+
+    __tablename__ = "alumbrado_energia_diaria"
+    __table_args__ = (
+        UniqueConstraint("cuadro_codigo", "fecha", name="uq_alumbrado_energia_cuadro_dia"),
+        Index("ix_alumbrado_energia_fecha", "fecha"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, default_factory=uuid4, init=False
+    )
+    cuadro_codigo: Mapped[str] = mapped_column(String(20), index=True)
+    fecha: Mapped[date] = mapped_column(Date)
+    welight_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    kwh: Mapped[float | None] = mapped_column(Numeric(12, 3), default=None)
+    kvarh: Mapped[float | None] = mapped_column(Numeric(12, 3), default=None)
+    horas: Mapped[list[float | None] | None] = mapped_column(JSON, default=None)
+    horas_encendido: Mapped[float | None] = mapped_column(Numeric(4, 1), default=None)
+    origen: Mapped[str] = mapped_column(String(20), default="welight")
