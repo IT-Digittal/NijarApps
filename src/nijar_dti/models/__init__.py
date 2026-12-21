@@ -10,7 +10,12 @@ Entidades del modelo semántico de la plataforma DTI Níjar:
 - Usuario (RBAC)
 """
 
-from nijar_dti.models.alumbrado import CuadroMando, Luminaria, ZonaAlumbrado
+from nijar_dti.models.alumbrado import (
+    CuadroMando,
+    EnergiaCuadroDiaria,
+    Luminaria,
+    ZonaAlumbrado,
+)
 from nijar_dti.models.campana import Campana
 from nijar_dti.models.cliente import Cliente
 from nijar_dti.models.consumo_ia import ConsumoIA
@@ -63,6 +68,7 @@ __all__ = [
     "Contenido",
     "ContextoTuristico",
     "CuadroMando",
+    "EnergiaCuadroDiaria",
     "ElementoGeografico",
     "MedicionGemelo",
     "EventoTuristico",

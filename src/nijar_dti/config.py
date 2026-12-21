@@ -202,6 +202,14 @@ class Settings(BaseSettings):
     welight_api_key: str = ""
     welight_org_id: int = 0
     welight_timeout_seconds: int = 20
+    # Sincronización (fase 2): comunicaciones cada hora, alarmas cada 5 min y consumo
+    # de ayer a WELIGHT_HORA_ENERGIA (Madrid). Apagada por defecto: activarla solo
+    # cuando SOL-X haya migrado los equipos reales de Níjar (el entorno de
+    # integración trae equipos ficticios). Un cuadro está en línea si comunicó en
+    # los últimos WELIGHT_UMBRAL_COMUNICACION_MIN minutos.
+    welight_sincronizar: bool = False
+    welight_hora_energia: int = 6
+    welight_umbral_comunicacion_min: int = 30
 
     # --- Datadis (distribuidoras eléctricas) · vertical de Energía ---
     # Datos públicos agregados del municipio: se piden sin credenciales; si

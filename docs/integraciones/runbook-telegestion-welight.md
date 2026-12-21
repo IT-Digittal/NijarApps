@@ -7,7 +7,8 @@ Integración de **solo lectura** con la plataforma WeLight de SOL-X, que teleges
 | Fase | Qué incluye | Estado |
 |---|---|---|
 | 1 · Acceso y verificación | Conector de solo lectura (`connectors/welight.py`), `services/welight_service.py` y verificador `python -m nijar_dti.workers.verificar_welight` | ✅ (sobre el entorno de integración de SOL-X) |
-| 2 · Sincronización | Comunicaciones de cada cuadro, consumo diario por cuadro, alarmas en «Registros» y averías; telemetría activa en la vertical y en la Vista de Gobierno | ⏳ cuando SOL-X migre los equipos de Níjar a la nueva plataforma |
+| 2a · Motor de sincronización | Comunicaciones de cada cuadro (`metadatos.welight`), consumo diario y horario por cuadro (tabla `alumbrado_energia_diaria`, migración `024`), alarmas en «Registros»; bucle cada 5 min y CLI `sincronizar_welight` | ✅ hecho, **apagado** (`WELIGHT_SINCRONIZAR=false`) hasta que SOL-X migre los equipos |
+| 2b · Panel por cuadro | Vertical y Vista de Gobierno en modo «telegestión por cuadro» (cuadros en línea, alarmas, curva de consumo) y averías | ⏳ |
 
 La fase 1 **no escribe nada en la base de datos**: el entorno de integración que facilita SOL-X tiene solo el inventario de Níjar con equipos ficticios y datos copiados de enero a junio de 2026.
 
@@ -33,7 +34,9 @@ Endpoints que usa (o usará) la plataforma:
 
 Total ≈ **500 llamadas/día**. A SOL-X se le anunciaron unas 300 antes de existir `/alarms/events/` (sustituye al webhook): hay que comunicarles la cifra nueva.
 
-`/alarms/events/` entrega cada evento **una sola vez** por ventana: si un proceso lo consulta, otro no los volverá a ver. Por eso la fase 2 lo combinará con un repaso de `/alarm/`.
+`/alarms/events/` entrega cada evento **una sola vez** por ventana: si un proceso lo consulta, otro no los volverá a ver. Por eso el bucle de sincronización es el único que debe leerlo (cerrojo de PostgreSQL entre procesos) y, si se salta una ventana, lo deja escrito en «Registros». El repaso de `/alarm/` queda para la fase 2b, cuando se sepa su volumen real.
+
+Lo que hace hoy el bucle de la fase 2a: alarmas cada 5 min (288/día), comunicaciones cada hora (24/día) y energía de ayer una vez al día ≈ **315 llamadas/día**.
 
 Nunca se llama a `/user/` (datos del personal) y de alarmas y averías se descartan el usuario y el operario.
 
@@ -62,9 +65,37 @@ Hace ~10 llamadas y muestra: organización, comunicaciones (última hora, 24 h, 
 
 Códigos de salida: 0 todo bien · 1 sin configurar o acceso denegado · 2 algún apartado falló.
 
+## Sincronización (fase 2a)
+
+**No activar hasta que SOL-X migre los equipos reales de Níjar**: hoy los 190 cuadros del entorno de integración son ficticios y nunca han comunicado. Mientras tanto se puede ver qué haría con la vista previa, que no guarda nada.
+
+Qué guarda (solo para los cuadros de WeLight que casan por nombre con el inventario):
+
+- **Comunicaciones** (cada hora): en `alumbrado_cuadros.metadatos.welight` el id de WeLight, el equipo UCA, la última comunicación, `en_linea` (comunicó en los últimos `WELIGHT_UMBRAL_COMUNICACION_MIN` minutos) y las alarmas activas. Cada pérdida o recuperación de la comunicación queda en «Registros» (tipo `estado`, aviso/info); la primera lectura no registra nada.
+- **Consumo** (cada día a partir de `WELIGHT_HORA_ENERGIA`, hora de Madrid): kWh, kvarh, las 24 horas (23/25 en los cambios de hora) y las horas encendido de ayer, en `alumbrado_energia_diaria` (una fila por cuadro y día; repetir no duplica).
+- **Alarmas** (cada 5 min): cada alarma que salta o se resuelve, en «Registros» de Alumbrado (tipo `alarma`, origen `welight`, en español). Críticas: apagado inesperado, fallo de alimentación y fallo de comunicación de la UCA; el resto, aviso; las resueltas, info. Nunca se repite un evento.
+
+No cambia `comunicaciones` ni `estado` de los cuadros: el panel todavía entiende «con telemetría» como telemetría punto a punto y la UCA mide por cuadro. Eso cambia en la fase 2b.
+
+```bash
+# Vista previa (lee la API, calcula y deshace)
+docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight            # comunicaciones + energía
+docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --json
+
+# Histórico de consumo desde el contador Ene (1 llamada por cuadro y semana; tope --max-llamadas)
+docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --rellenar 2026-01-01:2026-01-31 --cuadro CM-150
+
+# Activar: en infra/ovh/.env WELIGHT_SINCRONIZAR=true y reiniciar la API; el bucle arranca solo.
+# Con la sincronización activa, --aplicar guarda de verdad (p. ej. para rellenar el histórico):
+docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --rellenar 2026-01-01:2026-06-30 --max-llamadas 5000 --aplicar
+```
+
+`--eventos` también existe, pero consume la ventana de alarmas: con el bucle en marcha no se usa.
+
 ## Pendiente con SOL-X
 
 - Clave de API de **solo lectura** para el usuario de la plataforma.
-- Volumen de llamadas (~500/día) y límites definitivos.
+- Volumen de llamadas (~315/día con la fase 2a; ~500/día con averías e inventario) y límites definitivos, más los rellenos puntuales del histórico.
+- Los 34 cuadros del inventario que no aparecen en la organización de integración (CM-006, CM-050…CM-077, CM-081, CM-087, CM-126, CM-181, CM-214).
 - Significado de los códigos de `status` y `type` de las averías.
 - Fecha de migración de los equipos de Níjar, interrupciones de la telegestión durante la migración y acceso de producción.

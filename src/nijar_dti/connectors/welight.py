@@ -44,7 +44,8 @@ import asyncio
 import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import time as dtime
 from typing import Any
 
 import httpx
@@ -352,6 +353,82 @@ def parsear_averia(o: dict[str, Any]) -> Averia:
     )
 
 
+def parsear_metricas(datos: dict[str, Any]) -> dict[str, list[tuple[int, float]]]:
+    """``{"Ene": [{"columns": ["time","value"], "values": [[ms, v], ...]}], "range": ...}``."""
+    salida: dict[str, list[tuple[int, float]]] = {}
+    for clave, serie in datos.items():
+        if clave == "range" or not isinstance(serie, list):
+            continue
+        puntos: list[tuple[int, float]] = []
+        for bloque in serie:
+            if not isinstance(bloque, dict):
+                continue
+            for par in bloque.get("values") or []:
+                if isinstance(par, list | tuple) and len(par) >= 2 and par[0] is not None:
+                    valor = _real(par[1])
+                    if valor is not None:
+                        puntos.append((int(par[0]), valor))
+        salida[clave] = sorted(puntos)
+    return salida
+
+
+MAX_SALTO_KWH = 5000.0  # salto del contador entre dos lecturas por encima del cual es un error
+UMBRAL_ENCENDIDO = 0.15  # fracción del máximo horario a partir de la cual el cuadro está encendido
+
+
+def horas_del_dia(dia: date, zona: tzinfo) -> list[datetime]:
+    """Inicio (UTC) de cada hora local del día: 24, o 23/25 en los cambios de hora."""
+    inicio = datetime.combine(dia, dtime(0), zona).astimezone(UTC)
+    fin = datetime.combine(dia + timedelta(days=1), dtime(0), zona).astimezone(UTC)
+    horas = []
+    h = inicio
+    while h < fin:
+        horas.append(h)
+        h += timedelta(hours=1)
+    return horas
+
+
+def energia_por_dia(
+    contador: list[tuple[int, float]], zona: tzinfo
+) -> dict[date, tuple[float, list[float | None]]]:
+    """Consumo de cada día local y de cada una de sus horas a partir del contador acumulado.
+
+    ``contador`` = lecturas (ms, kWh) del contador de energía (``Ene``), que
+    crece siempre. Cada incremento se asigna a la hora de la lectura posterior
+    (si el equipo dejó de enviar, el consumo del hueco cae en la primera hora con
+    dato, igual que ``/energy/``). Los descensos (contador reiniciado) y los
+    saltos imposibles se descartan.
+    """
+    por_hora: dict[datetime, float] = {}
+    previo: tuple[int, float] | None = None
+    for ms, valor in sorted(contador):
+        if previo is not None:
+            salto = valor - previo[1]
+            if 0 <= salto <= MAX_SALTO_KWH:
+                momento = datetime.fromtimestamp(ms / 1000, UTC)
+                hora = momento.replace(minute=0, second=0, microsecond=0)
+                por_hora[hora] = por_hora.get(hora, 0.0) + salto
+        previo = (ms, valor)
+    dias = sorted({h.astimezone(zona).date() for h in por_hora})
+    salida: dict[date, tuple[float, list[float | None]]] = {}
+    for dia in dias:
+        horas: list[float | None] = []
+        for h in horas_del_dia(dia, zona):
+            v = por_hora.get(h)
+            horas.append(round(v, 3) if v is not None else None)
+        salida[dia] = (round(sum(v or 0 for v in horas), 3), horas)
+    return salida
+
+
+def horas_encendido(horas: list[float | None]) -> float | None:
+    """Horas con consumo apreciable (> 15 % de la hora de más consumo del día)."""
+    valores = [v for v in horas if v is not None]
+    if not valores or max(valores) <= 0:
+        return None
+    umbral = max(valores) * UMBRAL_ENCENDIDO
+    return float(sum(1 for v in valores if v > umbral))
+
+
 def claves_inventario(objetos: list[dict[str, Any]]) -> dict[str, int]:
     """Nombres de las propiedades (``data[].key``) del inventario y en cuántas filas salen."""
     cuenta: dict[str, int] = {}
@@ -513,6 +590,27 @@ class ClienteWeLight:
     async def variables(self, activo_id: int) -> dict[str, Any]:
         datos = await self.obtener(f"vars/{int(activo_id)}/")
         return datos if isinstance(datos, dict) else {}
+
+    async def metricas(
+        self,
+        activo_id: int,
+        magnitudes: list[str],
+        *,
+        fecha: str | None = None,
+        desde_ts: int | None = None,
+        hasta_ts: int | None = None,
+    ) -> dict[str, list[tuple[int, float]]]:
+        """Series en bruto (``/metrics/``): ``{magnitud: [(ms, valor), ...]}``. Máximo 1 semana."""
+        datos = await self.obtener(
+            f"metrics/{int(activo_id)}/",
+            {
+                "magnitude": ",".join(magnitudes),
+                "date": fecha,
+                "start_ts": desde_ts,
+                "end_ts": hasta_ts,
+            },
+        )
+        return parsear_metricas(datos if isinstance(datos, dict) else {})
 
     async def ultimo_dato(self, activo_id: int) -> dict[str, Any]:
         datos = await self.obtener(f"last-data/{int(activo_id)}/")
