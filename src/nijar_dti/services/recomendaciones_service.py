@@ -58,7 +58,28 @@ def _reglas(k: dict[str, Any]) -> list[RecomendacionIA]:
                 accion="Elevar a seguimiento prioritario y confirmar resolución dentro del SLA.",
             )
         )
-    if alum.sin_comunicacion > 0 or alum.cuadros_alerta > 0 or alum.incidencias_abiertas > 0:
+    if getattr(alum, "telegestion_cuadros", False):
+        if alum.cuadros_sin_comunicacion or alum.alarmas_cuadros:
+            recs.append(
+                RecomendacionIA(
+                    titulo="Revisar los cuadros de alumbrado sin comunicación o con alarmas",
+                    area="Alumbrado público",
+                    prioridad="alta"
+                    if alum.cuadros_sin_comunicacion > 0.2 * (alum.cuadros_telegestion or 1)
+                    else "media",
+                    justificacion=(
+                        f"La telegestión SOL-X marca {alum.cuadros_sin_comunicacion} de "
+                        f"{alum.cuadros_telegestion} cuadros sin comunicación y "
+                        f"{alum.alarmas_cuadros} alarma(s) activas."
+                    ),
+                    impacto="Calles a oscuras o encendidas de día y consumo fuera de control.",
+                    accion=(
+                        "Enviar al mantenedor la lista de cuadros afectados (Registros de "
+                        "Alumbrado) y comprobar la alimentación y el módem de cada UCA."
+                    ),
+                )
+            )
+    elif alum.sin_comunicacion > 0 or alum.cuadros_alerta > 0 or alum.incidencias_abiertas > 0:
         recs.append(
             RecomendacionIA(
                 titulo="Priorizar renovación LED y revisión de cuadros en alumbrado",

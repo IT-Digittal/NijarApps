@@ -500,3 +500,140 @@ async def sincronizacion_loop() -> None:
                 logger.info("Sincronización WeLight", **hecho)
         except Exception as exc:  # noqa: BLE001 — el bucle no debe morir
             logger.warning("Sincronización WeLight fallida", error=str(exc)[:300])
+
+
+# ------------------------------------------------ telegestión por cuadro (2b) --
+VIGENCIA_REVISION = timedelta(days=1)  # sin sincronizar en 1 día, el estado ya no vale
+
+
+@dataclass
+class EstadoTelegestion:
+    """Estado de la telegestión por cuadro a partir de ``metadatos.welight``.
+
+    ``activa`` solo si la sincronización está al día (revisada en el último día)
+    y al menos un cuadro ha comunicado alguna vez: con los equipos ficticios del
+    entorno de integración (ninguno ha comunicado) el panel sigue como hasta ahora.
+    """
+
+    activa: bool = False
+    cuadros: int = 0  # cuadros con telegestión WeLight emparejada
+    en_linea: int = 0
+    sin_comunicacion: int = 0
+    con_alarma: int = 0
+    alarmas: int = 0
+    revisado: datetime | None = None
+
+    @property
+    def pct_en_linea(self) -> float:
+        return round(100 * self.en_linea / self.cuadros, 1) if self.cuadros else 0.0
+
+
+def datos_welight(q: CuadroMando) -> dict[str, Any]:
+    """``metadatos.welight`` del cuadro (vacío si no tiene telegestión emparejada)."""
+    return _welight(q)
+
+
+def estado_telegestion(
+    cuadros: list[CuadroMando], ahora: datetime | None = None
+) -> EstadoTelegestion:
+    ahora = ahora or datetime.now(UTC)
+    est = EstadoTelegestion()
+    alguno_comunico = False
+    for q in cuadros:
+        w = _welight(q)
+        if not isinstance(w.get("id"), int):
+            continue
+        est.cuadros += 1
+        if w.get("ultima_comunicacion"):
+            alguno_comunico = True
+        if w.get("en_linea"):
+            est.en_linea += 1
+        else:
+            est.sin_comunicacion += 1
+        alarmas = w.get("alarmas") or []
+        if alarmas:
+            est.con_alarma += 1
+            est.alarmas += len(alarmas)
+        try:
+            revisado = datetime.fromisoformat(str(w.get("revisado")))
+        except ValueError:
+            continue
+        if est.revisado is None or revisado > est.revisado:
+            est.revisado = revisado
+    est.activa = (
+        alguno_comunico and est.revisado is not None and ahora - est.revisado <= VIGENCIA_REVISION
+    )
+    return est
+
+
+def estado_cuadro(q: CuadroMando) -> tuple[str, str, list[str]]:
+    """(comunicaciones, estado, alarmas) del cuadro según la telegestión."""
+    w = _welight(q)
+    alarmas = [str(a) for a in w.get("alarmas") or []]
+    if not w.get("en_linea"):
+        return "sin comunicación", "sin_comunicacion", alarmas
+    return "en línea", ("alerta" if alarmas else "operativo"), alarmas
+
+
+@dataclass
+class ConsumoDia:
+    fecha: date
+    kwh: float
+    horas: list[float]  # suma de todos los cuadros por hora local
+    cuadros: int
+    horas_encendido: float | None  # mediana de los cuadros
+    mayores: list[tuple[str, float]]  # (código, kWh) de los cuadros que más consumen
+
+
+async def consumo_ultimo_dia(db: AsyncSession) -> ConsumoDia | None:
+    """Consumo de la telegestión del último día con datos (``alumbrado_energia_diaria``)."""
+    fecha = (await db.execute(select(func.max(EnergiaCuadroDiaria.fecha)))).scalar()
+    if fecha is None:
+        return None
+    filas = (
+        (await db.execute(select(EnergiaCuadroDiaria).where(EnergiaCuadroDiaria.fecha == fecha)))
+        .scalars()
+        .all()
+    )
+    return resumir_consumo(fecha, list(filas))
+
+
+def resumir_consumo(fecha: date, filas: list[EnergiaCuadroDiaria]) -> ConsumoDia | None:
+    con_dato = [f for f in filas if f.kwh is not None]
+    if not con_dato:
+        return None
+    n_horas = max(len(f.horas or []) for f in con_dato) or 24
+    horas = [0.0] * n_horas
+    for f in con_dato:
+        for i, v in enumerate(f.horas or []):
+            if v is not None:
+                horas[i] += float(v)
+    encendidos = sorted(float(f.horas_encendido) for f in con_dato if f.horas_encendido)
+    mediana = encendidos[len(encendidos) // 2] if encendidos else None
+    mayores = sorted(((f.cuadro_codigo, float(f.kwh or 0)) for f in con_dato), key=lambda x: -x[1])
+    return ConsumoDia(
+        fecha=fecha,
+        kwh=round(sum(float(f.kwh or 0) for f in con_dato), 1),
+        horas=[round(h, 2) for h in horas],
+        cuadros=len(con_dato),
+        horas_encendido=mediana,
+        mayores=mayores[:6],
+    )
+
+
+async def alarmas_recientes(db: AsyncSession, dias: int = 7, limite: int = 6) -> list[Any]:
+    """Últimos registros de alarmas y comunicaciones de la telegestión."""
+    desde = datetime.now(UTC) - timedelta(days=dias)
+    filas = await db.execute(
+        select(RegistroVertical)
+        .where(
+            RegistroVertical.vertical == "alumbrado",
+            RegistroVertical.origen == ORIGEN,
+            RegistroVertical.tipo.in_(("alarma", "estado")),
+            RegistroVertical.severidad.in_(("aviso", "critico")),
+            RegistroVertical.momento >= desde,
+        )
+        .order_by(RegistroVertical.momento.desc())
+        .limit(limite)
+    )
+    return list(filas.scalars().all())

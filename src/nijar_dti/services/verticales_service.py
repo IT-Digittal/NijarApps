@@ -42,6 +42,11 @@ from nijar_dti.schemas.verticales import (
     SuministrosPage,
     ZonaAlumbradoOut,
 )
+from nijar_dti.services.alumbrado_welight_service import (
+    datos_welight,
+    estado_cuadro,
+    estado_telegestion,
+)
 
 
 def _pct(num: float, den: float) -> float:
@@ -75,6 +80,11 @@ async def alumbrado_overview(db: AsyncSession) -> AlumbradoOverview:
 
     cuadros_online = sum(1 for c in cuadros if c.estado == "operativo")
     cuadros_alerta = sum(1 for c in cuadros if c.estado in ("alerta", "sin_comunicacion"))
+    tele = estado_telegestion(cuadros)
+    if tele.activa:
+        estados = [estado_cuadro(c)[1] for c in cuadros if datos_welight(c)]
+        cuadros_online = sum(1 for e in estados if e == "operativo")
+        cuadros_alerta = len(estados) - cuadros_online
     circuitos = sum(c.circuitos for c in cuadros)
     incidencias = sum(1 for c in cuadros if c.alarmas) + averia + sincom
 
@@ -100,6 +110,10 @@ async def alumbrado_overview(db: AsyncSession) -> AlumbradoOverview:
         otras=total - led - vsap - solar,
         telemetria=telemetria,
         fuente_inventario=fuente,
+        telegestion_cuadros=tele.activa,
+        cuadros_telegestion=tele.cuadros if tele.activa else 0,
+        cuadros_sin_comunicacion=tele.sin_comunicacion if tele.activa else 0,
+        alarmas_cuadros=tele.alarmas if tele.activa else 0,
     )
 
 
@@ -110,7 +124,17 @@ async def alumbrado_zonas(db: AsyncSession) -> list[ZonaAlumbradoOut]:
 
 async def alumbrado_cuadros(db: AsyncSession) -> list[CuadroMandoOut]:
     cuadros = sorted(await _all(db, CuadroMando), key=lambda c: c.codigo)
-    return [CuadroMandoOut.model_validate(c) for c in cuadros]
+    salida = [CuadroMandoOut.model_validate(c) for c in cuadros]
+    if estado_telegestion(cuadros).activa:
+        # La telegestión por cuadro manda en comunicaciones, estado y alarmas
+        for out, c in zip(salida, cuadros, strict=True):
+            w = datos_welight(c)
+            if not w:
+                continue
+            out.comunicaciones, out.estado, out.alarmas = estado_cuadro(c)
+            if w.get("ultima_comunicacion"):
+                out.ultima_comunicacion = datetime.fromisoformat(w["ultima_comunicacion"])
+    return salida
 
 
 async def alumbrado_luminarias(
