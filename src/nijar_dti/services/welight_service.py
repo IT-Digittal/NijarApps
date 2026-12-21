@@ -26,12 +26,17 @@ from nijar_dti.connectors.welight import (
     ComunicacionCuadro,
     WeLightError,
     claves_inventario,
+    estructura,
     normalizar_nombre,
     parsear_facturacion,
     resumen_comunicaciones,
     ultimo_total,
 )
 from nijar_dti.models.alumbrado import CuadroMando
+
+
+async def _forma(peticion: Any) -> dict[str, Any]:
+    return estructura(await peticion)
 
 
 def welight_configurado(settings: Settings | None = None) -> bool:
@@ -269,6 +274,54 @@ async def verificar(db: AsyncSession | None = None) -> dict[str, Any]:
         return salida
 
     await apartado("facturacion", _facturacion)
+
+    # Resto de endpoints de lectura del doc, con el primer cuadro: solo la forma de la
+    # respuesta (claves y nº de elementos, nunca valores). Un fallo aquí se informa
+    # pero no cuenta como fallo de la verificación: aún no los usa la sincronización.
+    cuadro = next((c for c in comunicaciones if c.tipo == "PANEL"), None)
+    extra: dict[str, Any] = {}
+
+    async def probar(ruta: str, fn: Any) -> None:
+        try:
+            extra[ruta] = {"ok": True, **(await fn())}
+        except WeLightError as exc:
+            extra[ruta] = {"ok": False, "error": str(exc)}
+
+    await probar("asset/", lambda: _forma(cliente.activos(org_id)))
+    await probar("alarmsetup/", lambda: _forma(cliente.configuracion_alarmas(org_id)))
+    if cuadro is not None:
+        cid = cuadro.id
+        hasta = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        desde = hasta - timedelta(hours=24)
+
+        async def _metricas() -> dict[str, Any]:
+            series = await cliente.metricas(
+                cid, ["Ene"], desde_ts=int(desde.timestamp()), hasta_ts=int(hasta.timestamp())
+            )
+            puntos = series.get("Ene") or []
+            return {"magnitudes": sorted(series), "puntos_ene_24h": len(puntos)}
+
+        await probar(f"metrics/{cid}/", _metricas)
+        await probar(f"last-data/{cid}/", lambda: _forma(cliente.ultimo_dato(cid)))
+        await probar(f"control/{cid}/", lambda: _forma(cliente.estado_control(cid)))
+        await probar(
+            f"data/{cid}/",
+            lambda: _forma(
+                cliente.datos_activo(
+                    cid,
+                    {
+                        "magnitude": "Ene",
+                        "start_ts": int(desde.timestamp()),
+                        "end_ts": int(hasta.timestamp()),
+                    },
+                )
+            ),
+        )
+    informe["otros_endpoints"] = {
+        "ok": True,
+        "cuadro": cuadro.nombre if cuadro else None,
+        "endpoints": extra,
+    }
 
     lim = cliente.limite
     informe["uso"] = {

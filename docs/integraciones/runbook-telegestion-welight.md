@@ -63,7 +63,7 @@ docker exec nijar-dti-api python -m nijar_dti.workers.verificar_welight
 docker exec nijar-dti-api python -m nijar_dti.workers.verificar_welight --json   # informe completo
 ```
 
-Hace ~10 llamadas y muestra: organización, comunicaciones (última hora, 24 h, más antiguas, nunca), cruce con nuestros cuadros por nombre (`metadatos.nombre_welight`), energía de ayer, tipos de alarma, alarmas activas, la última ventana de eventos, averías por estado y tipo, las propiedades del inventario (solo los nombres) y las magnitudes de un cuadro. No escribe nada.
+Hace ~18 llamadas y muestra: organización, comunicaciones (última hora, 24 h, más antiguas, nunca), cruce con nuestros cuadros por nombre (`metadatos.nombre_welight`), energía de ayer, tipos de alarma, alarmas activas, la última ventana de eventos, averías por estado y tipo, las propiedades del inventario (solo los nombres), las magnitudes y la facturación de un cuadro y, al final, «Resto de endpoints de lectura»: `/asset/`, `/alarmsetup/` (solo el `GET`), `/metrics/`, `/last-data/`, `/control/{id}` y `/data/{id}` del primer cuadro, de los que solo enseña la forma de la respuesta (claves y nº de elementos, nunca valores: la configuración de alarmas puede llevar destinatarios). Un ✘ en ese bloque se informa pero no hace fallar la verificación (aún no los usa la sincronización); con `/data/{id}` el error de WeLight dice qué parámetros espera. Así quedan probados todos los `GET` del doc salvo `/user/` (excluido) y los de un solo elemento (`/organization/{id}`, `/asset/{id}`, `/alarm/{id}`, `/issue/{id}`). No escribe nada.
 
 Códigos de salida: 0 todo bien · 1 sin configurar o acceso denegado · 2 algún apartado falló.
 
