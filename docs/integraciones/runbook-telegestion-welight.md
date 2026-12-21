@@ -103,7 +103,7 @@ docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --rell
 docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --rellenar 2026-01-01:2026-06-30 --max-llamadas 5000 --aplicar
 ```
 
-Facturación (real y teórica por día de cada cuadro; 2 llamadas por cuadro y semana):
+Facturación (real y teórica por día de cada cuadro; 2 llamadas por cuadro y semana). Cada llamada va por separado: si WeLight falla en una (en el entorno de integración, el 21/12/2026, `/theoretical-invoicing/` respondía `HTTP 500`), se guarda lo que haya llegado, un importe vacío no borra el ya guardado y el resultado cuenta los `errores` con ejemplos:
 
 ```bash
 docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --facturacion              # últimos 7 días
@@ -117,7 +117,7 @@ La especificación no detalla las unidades ni el formato de las marcas de tiempo
 ## Pendiente con SOL-X
 
 - Clave de API de **solo lectura** para el usuario de la plataforma.
-- Qué devuelve la facturación en Níjar (facturas reales por CUPS o estimación desde el consumo medido) y su rango máximo por llamada.
+- Qué devuelve la facturación en Níjar (facturas reales por CUPS o estimación desde el consumo medido) y su rango máximo por llamada. En el entorno de integración `/theoretical-invoicing/` responde `HTTP 500` («Sorry, this request could not be processed»).
 - Volumen de llamadas (~370/día de media con la fase 2a y la facturación semanal; ~550/día con averías e inventario) y límites definitivos, más los rellenos puntuales del histórico.
 - Los 34 cuadros del inventario que no aparecen como PANEL en `/control/` (CM-006, CM-050…CM-077, CM-081, CM-087, CM-126, CM-181, CM-214): en el inventario web de WeLight sí existen, la mayoría con un solo activo, y en CAMPOHERMOSO - CM 036 el cuadro del mapa se llama «CAMPOHERMOSO - CM 051».
 - Significado de los códigos de `status` y `type` de las averías.

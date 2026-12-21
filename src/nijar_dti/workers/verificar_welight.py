@@ -120,6 +120,9 @@ def imprimir(inf: dict[str, Any]) -> None:
         print(f"  {OK}  Facturación del cuadro «{fa['cuadro']}» (últimos 7 días):")
         for clave, titulo in (("real", "real"), ("teorica", "teórica")):
             r = fa[clave]
+            if "error" in r:
+                print(f"        {AVISO} {titulo}: {r['error']}")
+                continue
             print(
                 f"        · {titulo}: {r['dias']} días · total {r['total']}"
                 f" · anual {r['anual']} · respuesta {r['formato']}"

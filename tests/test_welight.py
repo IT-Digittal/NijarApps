@@ -404,6 +404,23 @@ class TestServicio:
         assert inf["energia"]["ok"] is False and "500" in inf["energia"]["error"]
         assert inf["averias"]["ok"] is True
 
+    async def test_facturacion_teorica_con_500(self, monkeypatch):
+        srv = Servidor(paneles=2)
+        original = srv.__call__
+
+        def teorica_500(req):
+            if "/theoretical-invoicing/" in req.url.path:
+                return httpx.Response(500, json={"error_message": "Sorry"})
+            return original(req)
+
+        c, _ = _cliente(teorica_500)
+        monkeypatch.setattr(svc, "crear_cliente", lambda settings=None: c)
+        monkeypatch.setattr(svc, "get_settings", lambda: _ajustes())
+        inf = await svc.verificar(None)
+        fa = inf["facturacion"]
+        assert fa["ok"] is True and fa["real"]["total"] == 3.5
+        assert "500" in fa["teorica"]["error"]
+
 
 class TestWorker:
     async def test_sin_configurar(self, monkeypatch, capsys):
