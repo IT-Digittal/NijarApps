@@ -3,7 +3,7 @@
 Comprueba el acceso con ``WELIGHT_USUARIO`` / ``WELIGHT_API_KEY`` y resume lo
 que devuelve cada parte de la API (comunicaciones, energía de ayer, alarmas,
 averías, inventario y magnitudes de un cuadro) y cuántos cuadros de WeLight
-casan con los del inventario cargado en la plataforma. Unas 10 llamadas; no
+casan con los del inventario cargado en la plataforma. Unas 12 llamadas; no
 escribe nada en la base de datos ni muestra datos personales.
 
 Ojo: ``/alarms/events/`` entrega cada evento una sola vez; mientras no haya
@@ -69,8 +69,10 @@ def imprimir(inf: dict[str, Any]) -> None:
         )
         for nombre in x["ejemplos_solo_welight"]:
             print(f"        · solo en WeLight: {nombre}")
-        for codigo in x["ejemplos_solo_plataforma"]:
-            print(f"        · solo en la plataforma: {codigo}")
+        for nombre in x.get("solo_plataforma_nombres") or []:
+            otro = (x.get("en_control_con_otro_tipo") or {}).get(nombre)
+            extra = f" (en /control/ como {otro})" if otro else " (no está en /control/)"
+            print(f"        · solo en la plataforma: {nombre}{extra}")
     linea(
         "energia",
         "Energía de ayer",
@@ -112,6 +114,17 @@ def imprimir(inf: dict[str, Any]) -> None:
             print(f"        · {k}: {d}")
     else:
         linea("magnitudes", "Magnitudes", "")
+    fa = inf.get("facturacion")
+    if fa and fa["ok"] and fa.get("cuadro"):
+        print(f"  {OK}  Facturación del cuadro «{fa['cuadro']}» (últimos 7 días):")
+        for clave, titulo in (("real", "real"), ("teorica", "teórica")):
+            r = fa[clave]
+            print(
+                f"        · {titulo}: {r['dias']} días · total {r['total']}"
+                f" · anual {r['anual']} · respuesta {r['formato']}"
+            )
+    else:
+        linea("facturacion", "Facturación", "")
     u = inf["uso"]
     modo = f" · modo {u['modo']}" if u.get("modo") else ""
     print(

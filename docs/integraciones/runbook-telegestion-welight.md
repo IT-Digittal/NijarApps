@@ -9,6 +9,7 @@ Integración de **solo lectura** con la plataforma WeLight de SOL-X, que teleges
 | 1 · Acceso y verificación | Conector de solo lectura (`connectors/welight.py`), `services/welight_service.py` y verificador `python -m nijar_dti.workers.verificar_welight` | ✅ (sobre el entorno de integración de SOL-X) |
 | 2a · Motor de sincronización | Comunicaciones de cada cuadro (`metadatos.welight`), consumo diario y horario por cuadro (tabla `alumbrado_energia_diaria`, migración `024`), alarmas en «Registros»; bucle cada 5 min y CLI `sincronizar_welight` | ✅ hecho, **apagado** (`WELIGHT_SINCRONIZAR=false`) hasta que SOL-X migre los equipos |
 | 2b · Panel por cuadro | Vertical, semáforo, recomendaciones y Vista de Gobierno en modo «telegestión por cuadro» (cuadros en línea, alarmas, curva de consumo) | ✅ hecho; se activa solo con datos reales (ver abajo) |
+| Facturación | `/invoicing/` y `/theoretical-invoicing/` por cuadro y día (columnas `coste` y `coste_teorico`, migración `025`); bloque «Facturación de los cuadros: real frente a teórica» en la Vista de Gobierno | ✅ hecho, entra con la sincronización |
 | Averías (`/issue/`) | Mantenimiento correctivo de WeLight | ⏳ cuando SOL-X aclare los códigos de estado y tipo |
 
 La fase 1 **no escribe nada en la base de datos**: el entorno de integración que facilita SOL-X tiene solo el inventario de Níjar con equipos ficticios y datos copiados de enero a junio de 2026.
@@ -37,7 +38,7 @@ Total ≈ **500 llamadas/día**. A SOL-X se le anunciaron unas 300 antes de exis
 
 `/alarms/events/` entrega cada evento **una sola vez** por ventana: si un proceso lo consulta, otro no los volverá a ver. Por eso el bucle de sincronización es el único que debe leerlo (cerrojo de PostgreSQL entre procesos) y, si se salta una ventana, lo deja escrito en «Registros». El repaso de `/alarm/` queda para la fase 2b, cuando se sepa su volumen real.
 
-Lo que hace hoy el bucle de la fase 2a: alarmas cada 5 min (288/día), comunicaciones cada hora (24/día) y energía de ayer una vez al día ≈ **315 llamadas/día**.
+Lo que hace hoy el bucle de la fase 2a: alarmas cada 5 min (288/día), comunicaciones cada hora (24/día) y energía de ayer una vez al día ≈ **315 llamadas/día**. Además, cada lunes la facturación real y teórica de la semana anterior: 2 llamadas por cuadro (≈ 380 con 190 cuadros), repartidas de 10 en 10 cuadros por vuelta (≈ 1 h 35 min), ≈ **370 llamadas/día de media**.
 
 Nunca se llama a `/user/` (datos del personal) y de alarmas y averías se descartan el usuario y el operario.
 
@@ -102,12 +103,22 @@ docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --rell
 docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --rellenar 2026-01-01:2026-06-30 --max-llamadas 5000 --aplicar
 ```
 
+Facturación (real y teórica por día de cada cuadro; 2 llamadas por cuadro y semana):
+
+```bash
+docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --facturacion              # últimos 7 días
+docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --facturacion 2026-11-01:2026-11-30 --max-llamadas 2000
+```
+
+La especificación no detalla las unidades ni el formato de las marcas de tiempo (`[[ts, importe], …]` en series `daily` y `yearly`): se aceptan segundos o milisegundos y se suman los importes de un mismo día. El verificador muestra lo que devuelven para un cuadro (últimos 7 días) y, en el cruce, si los cuadros que no casan están en `/control/` con otro tipo.
+
 `--eventos` también existe, pero consume la ventana de alarmas: con el bucle en marcha no se usa.
 
 ## Pendiente con SOL-X
 
 - Clave de API de **solo lectura** para el usuario de la plataforma.
-- Volumen de llamadas (~315/día con la fase 2a; ~500/día con averías e inventario) y límites definitivos, más los rellenos puntuales del histórico.
-- Los 34 cuadros del inventario que no aparecen en la organización de integración (CM-006, CM-050…CM-077, CM-081, CM-087, CM-126, CM-181, CM-214).
+- Qué devuelve la facturación en Níjar (facturas reales por CUPS o estimación desde el consumo medido) y su rango máximo por llamada.
+- Volumen de llamadas (~370/día de media con la fase 2a y la facturación semanal; ~550/día con averías e inventario) y límites definitivos, más los rellenos puntuales del histórico.
+- Los 34 cuadros del inventario que no aparecen como PANEL en `/control/` (CM-006, CM-050…CM-077, CM-081, CM-087, CM-126, CM-181, CM-214): en el inventario web de WeLight sí existen, la mayoría con un solo activo, y en CAMPOHERMOSO - CM 036 el cuadro del mapa se llama «CAMPOHERMOSO - CM 051».
 - Significado de los códigos de `status` y `type` de las averías.
 - Fecha de migración de los equipos de Níjar, interrupciones de la telegestión durante la migración y acceso de producción.

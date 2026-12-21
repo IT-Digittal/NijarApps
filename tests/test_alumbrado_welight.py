@@ -75,6 +75,13 @@ class Api:
             return httpx.Response(200, json=_pagina(self.eventos, {"window": win}))
         if ruta.startswith("/metrics/"):
             return httpx.Response(200, json={"Ene": [{"columns": ["time", "value"], "values": []}]})
+        if ruta.startswith(("/invoicing/", "/theoretical-invoicing/")):
+            # Dos días (marcas en segundos): 14/12 y 15/12 a medianoche de Madrid
+            d14 = int(datetime(2026, 12, 14, tzinfo=MADRID).timestamp())
+            d15 = int(datetime(2026, 12, 15, tzinfo=MADRID).timestamp())
+            teorica = ruta.startswith("/theoretical")
+            serie = {"daily": [[d14, 2.0 if teorica else 2.5], [d15, 2.0]], "yearly": []}
+            return httpx.Response(200, json={"cost": [serie]} if teorica else [serie])
         return httpx.Response(404, text="no")
 
 
@@ -119,6 +126,7 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         ],
         registros=[],
         energia=[],
+        facturacion=[],
     )
 
     async def cuadros(_db: Any) -> list[Any]:
@@ -138,6 +146,11 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(svc.registros_service, "registrar", registrar)
     monkeypatch.setattr(svc, "_claves_registradas", claves)
     monkeypatch.setattr(svc, "guardar_energia", guardar)
+
+    async def guardar_fact(_db: Any, q: Any, wid: int, fecha: date, c: Any, t: Any) -> None:
+        estado.facturacion.append((q.codigo, wid, fecha, c, t))
+
+    monkeypatch.setattr(svc, "guardar_facturacion", guardar_fact)
     return estado
 
 
@@ -546,3 +559,95 @@ def test_semaforo_y_recomendacion_por_cuadro() -> None:
     assert (
         "telegestión pendiente" in direccion_service._semaforo_alumbrado(sin_tele).indicador_clave
     )
+
+
+# --------------------------------------------------------------- facturación --
+def test_parsear_facturacion_formatos() -> None:
+    d1 = datetime(2026, 12, 14, tzinfo=MADRID)
+    ms = int(d1.timestamp() * 1000)
+    seg = int((d1 + timedelta(days=1)).timestamp())
+    lista = [{"daily": [[ms, 1.25], [seg, "2"]], "yearly": [[ms, 300.5]]}, {"daily": [[ms, 1]]}]
+    f = wl.parsear_facturacion(lista, MADRID)
+    assert f.diaria == {date(2026, 12, 14): 2.25, date(2026, 12, 15): 2.0}
+    assert f.anual == {2026: 300.5} and f.total == 4.25
+    envuelta = wl.parsear_facturacion({"cost": lista[:1]}, MADRID)
+    assert envuelta.diaria[date(2026, 12, 14)] == 1.25
+    assert wl.parsear_facturacion({"daily": [[ms, 3]]}, MADRID).total == 3
+    assert wl.parsear_facturacion(None, MADRID).total == 0
+    assert wl.parsear_facturacion([{"daily": [["x", 1], [ms]]}], MADRID).diaria == {}
+
+
+async def test_facturacion_rutas_y_parametros(cliente: wl.ClienteWeLight, api: Api) -> None:
+    await cliente.facturacion(1001, 10, 20)
+    await cliente.facturacion(1001, 10, 20, teorica=True)
+    rutas = [p.url.path for p in api.peticiones]
+    assert rutas == ["/api/v4/invoicing/1001/", "/api/v4/theoretical-invoicing/1001/"]
+    assert api.peticiones[0].url.params["start_ts"] == "10"
+    assert all(p.method == "GET" for p in api.peticiones)
+
+
+async def test_sincronizar_facturacion(
+    bd: SimpleNamespace, cliente: wl.ClienteWeLight, api: Api
+) -> None:
+    r = await svc.sincronizar_facturacion(
+        None,  # type: ignore[arg-type]
+        cliente,
+        44,
+        date(2026, 12, 14),
+        date(2026, 12, 20),
+    )
+    assert (r["cuadros"], r["cuadros_con_dato"], r["dias_guardados"]) == (2, 2, 4)
+    assert (r["coste"], r["coste_teorico"], r["llamadas"]) == (9.0, 8.0, 4)
+    assert ("CM-180", 1001, date(2026, 12, 14), 2.5, 2.0) in bd.facturacion
+    # Sin comunicaciones sincronizadas empareja por nombre con /control/ (1 llamada más)
+    assert sum(p.url.path.endswith("/control/") for p in api.peticiones) == 1
+    with pytest.raises(ValueError, match="llamadas"):
+        await svc.sincronizar_facturacion(
+            None,  # type: ignore[arg-type]
+            cliente,
+            44,
+            date(2026, 1, 1),
+            date(2026, 6, 30),
+            max_llamadas=10,
+        )
+
+
+async def test_tick_facturacion_semanal_por_lotes(
+    bd: SimpleNamespace, cliente: wl.ClienteWeLight, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(svc, "get_settings", lambda: AJUSTES)
+    monkeypatch.setattr(svc, "resolver_organizacion", _org)
+    monkeypatch.setattr(svc, "FACTURACION_POR_VUELTA", 1)
+    estado = svc.EstadoBucle()
+    hecho = await svc.tick(
+        None, estado, cliente=cliente, ahora=AHORA
+    )  # lunes  # type: ignore[arg-type]
+    assert estado.periodo_facturacion == (date(2026, 12, 14), date(2026, 12, 20))
+    assert hecho["facturacion"]["cuadros"] == 1 and hecho["facturacion"]["pendientes"] == 1
+    hecho = await svc.tick(None, estado, cliente=cliente, ahora=AHORA + timedelta(minutes=5))  # type: ignore[arg-type]
+    assert hecho["facturacion"]["pendientes"] == 0
+    hecho = await svc.tick(None, estado, cliente=cliente, ahora=AHORA + timedelta(minutes=10))  # type: ignore[arg-type]
+    assert "facturacion" not in hecho  # la semana ya está hecha
+    assert {x[0] for x in bd.facturacion} == {"CM-180", "CM-140"}
+
+
+def test_resumir_facturacion() -> None:
+    r = svc.resumir_facturacion(
+        date(2026, 11, 1),
+        date(2026, 11, 30),
+        [("CM-001", 120.0, 100.0), ("CM-002", 80.0, 90.0), ("CM-003", 0.0, 0.0)],
+    )
+    assert r is not None
+    assert (r.coste, r.coste_teorico, r.cuadros) == (200.0, 190.0, 2)
+    assert r.desvios == [("CM-001", 120.0, 100.0)]
+    assert svc.resumir_facturacion(date(2026, 11, 1), date(2026, 11, 30), []) is None
+
+
+def test_cli_facturacion() -> None:
+    a = cli.argumentos(["--facturacion"])
+    assert a.facturacion[1] - a.facturacion[0] == timedelta(days=6)
+    assert not a.comunicaciones
+    a = cli.argumentos(["--facturacion", "2026-11-01:2026-11-30"])
+    assert a.facturacion == (date(2026, 11, 1), date(2026, 11, 30))
+    with pytest.raises(SystemExit):
+        cli.argumentos(["--facturacion", "noviembre"])
