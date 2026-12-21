@@ -255,6 +255,37 @@ class TestEtiquetadoDemo:
         k = {x.etiqueta: x.origen for x in p.kpis}
         assert k["Pernoctaciones"] == "real" and k["Usos de tótems"] == "real"
 
+    def test_chips_del_hero_se_marcan(self):
+        from nijar_dti.schemas.direccion import ChipHero
+
+        panel = self._panel("turismo")
+        panel.hero.chips = [
+            ChipHero(valor="120", etiqueta="Menciones/mes"),
+            ChipHero(valor="72 %", etiqueta="Sentimiento"),
+            ChipHero(valor="300", etiqueta="Usos de tótems (30 d)"),
+        ]
+        p = dp.etiquetar(panel, self._estado())
+        c = {x.etiqueta: x.origen for x in p.hero.chips}
+        assert c == {
+            "Menciones/mes": "demo",
+            "Sentimiento": "demo",
+            "Usos de tótems (30 d)": "mixto",
+        }
+        panel.hero.chips = [ChipHero(valor="300", etiqueta="Usos de tótems (30 d)")]
+        p = dp.etiquetar(panel, self._estado(social_demo=False, actividad_mixta=False))
+        assert p.hero.chips[0].origen is None
+
+    def test_satisfaccion_mixta_por_opiniones_demo(self):
+        from nijar_dti.schemas.direccion import KpiPanel
+
+        panel = self._panel("resumen")
+        panel.kpis = [KpiPanel(etiqueta="Satisfacción ciudadana", valor="4,1")]
+        estado = self._estado(actividad_mixta=False, opiniones_demo=True)
+        assert dp.etiquetar(panel, estado).kpis[0].origen == "mixto"
+        panel.kpis = [KpiPanel(etiqueta="Satisfacción ciudadana", valor="4,1")]
+        estado = self._estado(actividad_mixta=False, opiniones_demo=False)
+        assert dp.etiquetar(panel, estado).kpis[0].origen != "mixto"
+
     def test_eventos_demo_identificables(self):
         urns = dp.urns_eventos_demo()
         assert urns and all(u.startswith("urn:ngsi-ld:EventoTuristico:") for u in urns)

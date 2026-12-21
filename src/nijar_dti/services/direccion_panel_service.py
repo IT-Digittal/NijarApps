@@ -37,6 +37,7 @@ from nijar_dti.config import get_settings
 from nijar_dti.models.alumbrado import CuadroMando, Luminaria, ZonaAlumbrado
 from nijar_dti.models.energia_datadis import ConsumoHorarioEnergia, EnergiaMunicipioDiario
 from nijar_dti.models.evento_turistico import EventoTuristico
+from nijar_dti.models.faq import InteraccionChatbot
 from nijar_dti.models.metrica_historica import MetricaHistorica
 from nijar_dti.models.opinion import Opinion
 from nijar_dti.models.recurso_turistico import RecursoTuristico
@@ -65,6 +66,7 @@ from nijar_dti.schemas.direccion import (
 from nijar_dti.services import (
     consumo_ia_service,
     dashboards_service,
+    demo_actividad_service,
     direccion_service,
     prediccion_service,
 )
@@ -1000,14 +1002,24 @@ async def panel_turismo(db: AsyncSession) -> PanelDireccion:
 
     # idiomas, mapa de calor y recursos más consultados (visitas de tótems, 30 días)
     desde30 = hasta - timedelta(days=30)
-    idiomas = (
-        await db.execute(
-            select(Visita.idioma, func.count())
-            .where(Visita.ocurrido_en >= desde30, Visita.idioma.is_not(None))
-            .group_by(Visita.idioma)
-            .order_by(func.count().desc())
+    # Solo lo que dice el bloque: consultas en tótems y en el chatbot
+    por_idioma: Counter[str] = Counter()
+    for consulta in (
+        select(Visita.idioma, func.count())
+        .where(
+            Visita.tipo == TipoVisita.INTERACCION_TOTEM,
+            Visita.ocurrido_en >= desde30,
+            Visita.idioma.is_not(None),
         )
-    ).all()
+        .group_by(Visita.idioma),
+        select(InteraccionChatbot.idioma, func.count())
+        .where(InteraccionChatbot.created_at >= desde30)
+        .group_by(InteraccionChatbot.idioma),
+    ):
+        for idioma, n in (await db.execute(consulta)).all():
+            if idioma:
+                por_idioma[str(idioma).lower()[:2]] += int(n)
+    idiomas = por_idioma.most_common()
     nombres_idioma = {
         "es": "Español",
         "en": "Inglés",
@@ -1015,9 +1027,9 @@ async def panel_turismo(db: AsyncSession) -> PanelDireccion:
         "fr": "Francés",
         "it": "Italiano",
     }
-    total_id = sum(int(n) for _, n in idiomas) or 1
+    total_id = sum(int(n) for _, n in idiomas)
     top_id = [(nombres_idioma.get(str(i), str(i).upper()), int(n)) for i, n in idiomas[:5]]
-    otros = total_id - sum(n for _, n in top_id)
+    otros = total_id - sum(n for _, n in top_id)  # 0 sin consultas: no se pinta «Otros»
     if otros > 0:
         top_id.append(("Otros", otros))
     pal_id = ["navy", "teal", "gold", "sky", "violet", "muted"]
@@ -3647,7 +3659,8 @@ class EstadoDatos:
     # Fuentes de contexto sin dato real; None = todas si ``contexto_demo``, ninguna si no.
     contexto_fuentes_demo: frozenset[str] | None = None
     social_demo: bool = True  # Social Listening en modo de prueba
-    actividad_mixta: bool = False  # visitas, chatbot u opiniones de demo junto a las reales
+    actividad_mixta: bool = False  # visitas de tótem o chatbot de demo junto a las reales
+    opiniones_demo: bool = False  # opiniones de demo (Social Listening simulado)
 
     def demo(self, vertical: str) -> bool:
         return self.vertical_demo.get(vertical, True)
@@ -3663,7 +3676,6 @@ class EstadoDatos:
 
 async def estado_datos(db: AsyncSession) -> EstadoDatos:
     from nijar_dti.models.contexto import ContextoTuristico
-    from nijar_dti.models.faq import InteraccionChatbot
     from nijar_dti.models.fuente_dato import FuenteDato
     from nijar_dti.services.datadis_service import hay_suministros_reales
     from nijar_dti.services.inventario_alumbrado_service import fuente_inventario
@@ -3702,11 +3714,7 @@ async def estado_datos(db: AsyncSession) -> EstadoDatos:
         ).scalars()
     )
     contexto_demo = FUENTES_CONTEXTO - {str(f) for f in con_dato_real}
-    actividad_demo = (
-        await db.execute(
-            select(func.count()).where(InteraccionChatbot.sesion_id.like("demo-session-%"))
-        )
-    ).scalar_one() + (
+    opiniones_demo = (
         await db.execute(select(func.count()).where(Opinion.fuente_id_externo.like("demo-%")))
     ).scalar_one()
     return EstadoDatos(
@@ -3714,7 +3722,8 @@ async def estado_datos(db: AsyncSession) -> EstadoDatos:
         contexto_demo=bool(contexto_demo),
         contexto_fuentes_demo=frozenset(contexto_demo),
         social_demo=get_settings().social_dry_run,
-        actividad_mixta=bool(actividad_demo),
+        actividad_mixta=await demo_actividad_service.hay_actividad_demo(db),
+        opiniones_demo=bool(opiniones_demo),
     )
 
 
@@ -3777,7 +3786,11 @@ def _marcar_vertical_demo(panel: PanelDireccion, vertical: str) -> None:
 
 
 def _cambiar(panel: PanelDireccion, etiquetas: set[str], origen: OrigenDato) -> None:
-    """Cambia el origen de los KPIs y bloques con esas etiquetas o títulos."""
+    """Cambia el origen de los KPIs, bloques y recuadros de la cabecera con esas etiquetas."""
+    if panel.hero:
+        for c in panel.hero.chips:
+            if c.etiqueta in etiquetas:
+                c.origen = origen
     for k in panel.kpis:
         if k.etiqueta in etiquetas and k.origen != "ejemplo":
             k.origen = origen
@@ -3817,15 +3830,22 @@ def _origen_contexto(fuentes: frozenset[str], demo: frozenset[str]) -> OrigenDat
     return "demo" if sinteticas == fuentes else "mixto"
 
 
+# KPIs, bloques y recuadros de la cabecera que salen del uso de tótems y chatbot.
 _ACTIVIDAD = {
     "Usos de tótems",
     "¿De dónde vienen?",
     "¿Cuándo se usan los tótems? Día y hora",
     "Lo más consultado en tótems y chatbot",
-    "Satisfacción ciudadana",
-    "Incidencias críticas",
+    "Usos de tótems (30 d)",
+    "Sesiones únicas",
+    # previsiones calculadas sobre esa misma serie de uso
+    "Afluencia prevista",
+    "Afluencia prevista (7 días)",
+    "Afluencia semanal: real y previsión a 2 semanas",
 }
-_SOCIAL = {"Menciones en redes", "Lo que se dice del destino"}
+# Indicadores ciudadanos: mixtos si hay actividad u opiniones de demostración.
+_CIUDADANOS = {"Satisfacción ciudadana", "Incidencias críticas"}
+_SOCIAL = {"Menciones en redes", "Lo que se dice del destino", "Menciones/mes", "Sentimiento"}
 
 
 def etiquetar(panel: PanelDireccion, est: EstadoDatos) -> PanelDireccion:
@@ -3847,6 +3867,8 @@ def etiquetar(panel: PanelDireccion, est: EstadoDatos) -> PanelDireccion:
     if est.actividad_mixta:
         _cambiar(panel, _ACTIVIDAD, "mixto")
         _cambiar_fuentes(panel, {"Tótems y chatbot"}, "mixto")
+    if est.actividad_mixta or est.opiniones_demo:
+        _cambiar(panel, _CIUDADANOS, "mixto")
 
     demos = est.verticales_demo()
     if modulo == "resumen":

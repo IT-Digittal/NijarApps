@@ -87,6 +87,7 @@ from nijar_dti.models.verticales import (
     SuministroEnergia,
 )
 from nijar_dti.models.visita import Visita
+from nijar_dti.services import demo_actividad_service
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 log = logging.getLogger("nijar_dti.seed")
@@ -460,7 +461,11 @@ async def seed_demo_visitas_totem(db: AsyncSession) -> None:
     La predicción de afluencia (y con ella el simulador de escenarios) se
     calcula sobre esta serie: si la última visita tiene más de una semana,
     se completa el histórico con datos demo recientes en vez de saltar.
+    Nunca en producción: se mezclaría con el uso real (``demo_actividad_service``).
     """
+    if not demo_actividad_service.generacion_permitida():
+        log.info("Visitas de tótem: actividad de demostración desactivada — saltando")
+        return
     from datetime import datetime, timedelta
 
     from sqlalchemy import func as sqlfunc
@@ -489,7 +494,10 @@ async def seed_demo_visitas_totem(db: AsyncSession) -> None:
 
 
 async def seed_demo_chatbot(db: AsyncSession) -> None:
-    """Carga interacciones de chatbot de demo si no existen."""
+    """Carga interacciones de chatbot de demo si no existen (nunca en producción)."""
+    if not demo_actividad_service.generacion_permitida():
+        log.info("Chatbot: actividad de demostración desactivada — saltando")
+        return
     from sqlalchemy import func as sqlfunc
 
     count = int(
@@ -597,7 +605,11 @@ async def seed_demo_visitas_web_app(db: AsyncSession) -> None:
     Igual que las visitas de tótem: si la última visita web tiene más de una
     semana, se genera otra tanda (cubre los últimos 30 días) para que los
     KPIs y predicciones de eficacia digital no se queden sin serie reciente.
+    Nunca en producción (``demo_actividad_service``).
     """
+    if not demo_actividad_service.generacion_permitida():
+        log.info("Visitas web/app: actividad de demostración desactivada — saltando")
+        return
     from datetime import datetime, timedelta
 
     from sqlalchemy import func as sqlfunc
