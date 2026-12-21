@@ -675,6 +675,48 @@ class ClienteWeLight:
         datos = await self.obtener(f"last-data/{int(activo_id)}/")
         return datos if isinstance(datos, dict) else {}
 
+    # Consultas de diagnóstico (solo para el verificador, en bruto): árbol de activos,
+    # estado real de un cuadro, datos de un activo y configuración de alarmas (solo GET).
+    async def activos(self, org_id: int) -> Any:
+        return await self.obtener("asset/", {"org_id": org_id})
+
+    async def estado_control(self, activo_id: int) -> Any:
+        return await self.obtener(f"control/{int(activo_id)}/")
+
+    async def datos_activo(self, activo_id: int, params: dict[str, Any] | None = None) -> Any:
+        return await self.obtener(f"data/{int(activo_id)}/", params)
+
+    async def configuracion_alarmas(self, org_id: int) -> Any:
+        return await self.obtener("alarmsetup/", {"org_id": org_id})
+
+
+def estructura(datos: Any) -> dict[str, Any]:
+    """Forma de una respuesta sin sus valores: tipo, claves y nº de elementos.
+
+    Para el verificador: describe endpoints cuyo formato aún no conocemos sin
+    copiar ningún valor (la configuración de alarmas puede llevar destinatarios).
+    """
+    r: dict[str, Any] = {"tipo": type(datos).__name__}
+    lista: Any = None
+    if isinstance(datos, dict):
+        r["claves"] = sorted(str(k) for k in datos)[:30]
+        lista = datos.get("objects")
+        total = (
+            _entero((datos.get("meta") or {}).get("total_count"))
+            if isinstance(datos.get("meta"), dict)
+            else None
+        )
+        if total is not None:
+            r["total"] = total
+    elif isinstance(datos, list):
+        lista = datos
+    if isinstance(lista, list):
+        r["elementos"] = len(lista)
+        primero = next((e for e in lista if isinstance(e, dict)), None)
+        if primero is not None:
+            r["claves_elemento"] = sorted(str(k) for k in primero)[:30]
+    return r
+
 
 def ultimo_total(primera: dict[str, Any]) -> int | None:
     """``meta.total_count`` de una respuesta paginada."""

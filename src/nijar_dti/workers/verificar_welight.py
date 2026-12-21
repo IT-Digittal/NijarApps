@@ -3,7 +3,8 @@
 Comprueba el acceso con ``WELIGHT_USUARIO`` / ``WELIGHT_API_KEY`` y resume lo
 que devuelve cada parte de la API (comunicaciones, energía de ayer, alarmas,
 averías, inventario y magnitudes de un cuadro) y cuántos cuadros de WeLight
-casan con los del inventario cargado en la plataforma. Unas 12 llamadas; no
+casan con los del inventario cargado en la plataforma. Unas 18 llamadas (los endpoints
+que aún no usa la sincronización solo se describen: claves y nº de elementos); no
 escribe nada en la base de datos ni muestra datos personales.
 
 Ojo: ``/alarms/events/`` entrega cada evento una sola vez; mientras no haya
@@ -125,6 +126,16 @@ def imprimir(inf: dict[str, Any]) -> None:
             )
     else:
         linea("facturacion", "Facturación", "")
+    o = inf.get("otros_endpoints")
+    if o and o.get("endpoints"):
+        cuadro = f" (cuadro «{o['cuadro']}»)" if o.get("cuadro") else ""
+        print(f"  {OK}  Resto de endpoints de lectura{cuadro}, solo la forma de la respuesta:")
+        for ruta, r in o["endpoints"].items():
+            if not r["ok"]:
+                print(f"        {FALLO} {ruta}: {r['error']}")
+                continue
+            partes = [f"{k} {v}" for k, v in r.items() if k != "ok"]
+            print(f"        {OK} {ruta}: " + " · ".join(partes))
     u = inf["uso"]
     modo = f" · modo {u['modo']}" if u.get("modo") else ""
     print(

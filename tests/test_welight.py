@@ -137,6 +137,22 @@ class Servidor:
             return httpx.Response(
                 200, json={"cost": serie} if ruta.startswith("/theoretical") else serie
             )
+        if ruta == "/asset/":
+            hijos = [{"id": 1001, "name": "SAN ISIDRO - CM 001", "type": "PANEL", "children": []}]
+            return httpx.Response(200, json=[{"id": 1, "name": "Níjar", "children": hijos}])
+        if ruta == "/alarmsetup/":
+            cfg = {"id": 9, "alias": "Tensión", "recipients": ["op@example.org"], "enabled": True}
+            return httpx.Response(200, json=_pagina([cfg], 1))
+        if ruta.startswith("/metrics/"):
+            return httpx.Response(
+                200, json={"Ene": [{"columns": ["time", "value"], "values": [[1, 2.0]]}]}
+            )
+        if ruta.startswith("/last-data/"):
+            return httpx.Response(200, json={"Ene": 1234.5, "time": 1_766_185_200})
+        if ruta.startswith("/control/"):
+            return httpx.Response(200, json={"status": "ON", "mode": "AUTO"})
+        if ruta.startswith("/data/"):
+            return httpx.Response(400, text="falta el parámetro date")
         if ruta.startswith("/vars/"):
             return httpx.Response(
                 200, json={"vars": ["Ene", "Pow"], "description": {"Ene": "Energía activa"}}
@@ -354,8 +370,21 @@ class TestServicio:
         assert inf["inventario"]["propiedades"] == {"Lamp power": 1, "Model": 1}
         assert inf["magnitudes"]["magnitudes"] == {"Ene": "Energía activa", "Pow": ""}
         assert inf["uso"]["modo"] == "test"
+        otros = inf["otros_endpoints"]["endpoints"]
+        assert otros["asset/"] == {
+            "ok": True,
+            "tipo": "list",
+            "elementos": 1,
+            "claves_elemento": ["children", "id", "name"],
+        }
+        assert otros["alarmsetup/"]["claves_elemento"] == ["alias", "enabled", "id", "recipients"]
+        assert otros["metrics/1000/"]["puntos_ene_24h"] == 1
+        assert otros["last-data/1000/"]["claves"] == ["Ene", "time"]
+        assert otros["control/1000/"]["claves"] == ["mode", "status"]
+        assert otros["data/1000/"]["ok"] is False and "400" in otros["data/1000/"]["error"]
         texto = json.dumps(inf, ensure_ascii=False)
         assert OPERARIO not in texto and VECINA not in texto and "600000000" not in texto
+        assert "op@example.org" not in texto and 'Níjar"' not in json.dumps(otros)
         assert all(p.method == "GET" for p in srv.peticiones)
         assert not any("/user/" in p.url.path for p in srv.peticiones)
 
@@ -395,4 +424,6 @@ class TestWorker:
         salida = capsys.readouterr().out
         assert "organización 7 (Níjar)" in salida and "Lamp power" in salida
         assert "Facturación del cuadro" in salida and "total 3.5" in salida
+        assert "Resto de endpoints de lectura" in salida and "✘ data/1000/" in salida
+        assert "✔ asset/: tipo list" in salida
         assert "clave-secreta" not in salida
