@@ -79,6 +79,33 @@ def _riesgo(estado: str) -> str:
 
 
 def _semaforo_alumbrado(o: AlumbradoOverview) -> EstadoVertical:
+    if getattr(o, "telegestion_cuadros", False):
+        # Telegestión por cuadro (SOL-X): se evalúan comunicaciones y alarmas de los cuadros.
+        total = o.cuadros_telegestion or 1
+        sin = o.cuadros_sin_comunicacion
+        en_linea = total - sin
+        if sin / total > 0.2:
+            estado = "rojo"
+        elif sin or o.alarmas_cuadros:
+            estado = "ambar"
+        else:
+            estado = "verde"
+        return EstadoVertical(
+            clave="alumbrado",
+            nombre="Alumbrado público",
+            icono="bulb",
+            estado=estado,
+            indicador_clave=(
+                f"{en_linea}/{o.cuadros_telegestion} cuadros en línea · {o.alarmas_cuadros} "
+                + ("alarma" if o.alarmas_cuadros == 1 else "alarmas")
+            ),
+            riesgo=_riesgo(estado),
+            recomendacion=(
+                "Revisar los cuadros sin comunicación o con alarmas activas."
+                if estado != "verde"
+                else "Mantener el plan de mantenimiento preventivo."
+            ),
+        )
     if not getattr(o, "telemetria", True):
         # Inventario real sin telegestión: no hay estados en tiempo real que evaluar.
         return EstadoVertical(

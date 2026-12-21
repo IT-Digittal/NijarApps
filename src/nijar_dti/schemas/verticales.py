@@ -41,6 +41,8 @@ class CuadroMandoOut(BaseModel):
     alarmas: list[str] | None = None
     latitud: float | None = None
     longitud: float | None = None
+    # Telegestión por cuadro (WeLight): última vez que la UCA comunicó
+    ultima_comunicacion: datetime | None = None
 
 
 class LuminariaOut(BaseModel):
@@ -91,6 +93,12 @@ class AlumbradoOverview(BaseModel):
     # averías y comunicaciones no se conocen todavía.
     telemetria: bool = True
     fuente_inventario: str | None = None  # "welight" | None (inventario de demostración)
+    # Telegestión por cuadro (WeLight/SOL-X) sincronizada y al día: cuadros_online y
+    # cuadros_alerta salen de ella; los estados por punto de luz siguen sin conocerse.
+    telegestion_cuadros: bool = False
+    cuadros_telegestion: int = 0
+    cuadros_sin_comunicacion: int = 0
+    alarmas_cuadros: int = 0
 
 
 # ---------------------------------------------------------------------- AGUA

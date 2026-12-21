@@ -427,3 +427,122 @@ def test_cli_aplicar_exige_sincronizacion(
 def test_el_conector_sigue_siendo_de_solo_lectura() -> None:
     c = wl.ClienteWeLight(BASE, "u", "k")
     assert not any(hasattr(c, m) for m in ("put", "post", "delete", "_put", "_post", "controlar"))
+
+
+# ------------------------------------------------- telegestión por cuadro (2b) --
+def _cuadro_tele(codigo: str, en_linea: bool, comunico: bool = True, alarmas=None, revisado=AHORA):
+    w = {
+        "id": int(codigo[-3:]),
+        "ultima_comunicacion": AHORA.isoformat() if comunico else None,
+        "en_linea": en_linea,
+        "alarmas": alarmas or [],
+        "revisado": revisado.isoformat(),
+    }
+    return SimpleNamespace(codigo=codigo, nombre=codigo, metadatos={"welight": w})
+
+
+def test_estado_telegestion_activa_y_cuenta() -> None:
+    cuadros = [
+        _cuadro_tele("CM-001", True),
+        _cuadro_tele("CM-002", True, alarmas=["Apagado inesperado", "Desviación de tensión"]),
+        _cuadro_tele("CM-003", False),
+        SimpleNamespace(codigo="CM-004", nombre="x", metadatos={"fuente": "welight"}),
+    ]
+    est = svc.estado_telegestion(cuadros, AHORA)  # type: ignore[arg-type]
+    assert est.activa
+    assert (est.cuadros, est.en_linea, est.sin_comunicacion) == (3, 2, 1)
+    assert (est.con_alarma, est.alarmas, est.pct_en_linea) == (1, 2, 66.7)
+    assert svc.estado_cuadro(cuadros[0]) == ("en línea", "operativo", [])  # type: ignore[arg-type]
+    assert svc.estado_cuadro(cuadros[1])[1] == "alerta"  # type: ignore[arg-type]
+    assert svc.estado_cuadro(cuadros[2])[:2] == ("sin comunicación", "sin_comunicacion")  # type: ignore[arg-type]
+    assert svc.estado_cuadro(cuadros[3])[1] == "sin_comunicacion"  # type: ignore[arg-type]
+
+
+def test_estado_telegestion_inactiva_con_equipos_ficticios_o_sin_sincronizar() -> None:
+    nunca = [_cuadro_tele(f"CM-{i:03d}", False, comunico=False) for i in range(190)]
+    assert not svc.estado_telegestion(nunca, AHORA).activa  # type: ignore[arg-type]
+    viejo = [_cuadro_tele("CM-001", True, revisado=AHORA - timedelta(days=2))]
+    assert not svc.estado_telegestion(viejo, AHORA).activa  # type: ignore[arg-type]
+    assert not svc.estado_telegestion([], AHORA).activa
+
+
+def test_resumir_consumo() -> None:
+    filas = [
+        SimpleNamespace(
+            cuadro_codigo="CM-001", kwh=20.0, horas=[2.0] * 10 + [None] * 14, horas_encendido=10
+        ),
+        SimpleNamespace(
+            cuadro_codigo="CM-002", kwh=5.0, horas=[0.5] * 10 + [0.0] * 14, horas_encendido=12
+        ),
+        SimpleNamespace(cuadro_codigo="CM-003", kwh=None, horas=None, horas_encendido=None),
+    ]
+    c = svc.resumir_consumo(date(2026, 12, 20), filas)  # type: ignore[arg-type]
+    assert c is not None
+    assert (c.kwh, c.cuadros, c.horas_encendido) == (25.0, 2, 12.0)
+    assert c.horas[0] == 2.5 and c.horas[23] == 0.0 and len(c.horas) == 24
+    assert c.mayores[0] == ("CM-001", 20.0)
+    assert svc.resumir_consumo(date(2026, 12, 20), filas[2:]) is None  # type: ignore[arg-type]
+
+
+def _overview(**kw: Any) -> Any:
+    from nijar_dti.schemas.verticales import AlumbradoOverview
+
+    base = dict.fromkeys(
+        [
+            "total_luminarias",
+            "led",
+            "vsap",
+            "solar",
+            "operativas",
+            "en_averia",
+            "sin_comunicacion",
+            "cuadros_total",
+            "cuadros_online",
+            "cuadros_alerta",
+            "circuitos_total",
+            "incidencias_abiertas",
+        ],
+        0,
+    )
+    base |= dict.fromkeys(
+        [
+            "pct_led",
+            "disponibilidad_pct",
+            "potencia_instalada_kw",
+            "consumo_mes_kwh",
+            "ahorro_energetico_pct",
+        ],
+        0.0,
+    )
+    return AlumbradoOverview(**base, zonas=[], telemetria=False, fuente_inventario="welight", **kw)
+
+
+def test_semaforo_y_recomendacion_por_cuadro() -> None:
+    from nijar_dti.services import direccion_service
+    from nijar_dti.services.recomendaciones_service import _reglas
+
+    def reglas(o: Any) -> list[str]:
+        k = {
+            "alumbrado": o,
+            "agua": SimpleNamespace(fugas_detectadas=0),
+            "residuos": SimpleNamespace(llenado_alto=0),
+            "energia": SimpleNamespace(autoconsumo_pct=50),
+            "big_data": SimpleNamespace(sentimiento_medio=0.5, menciones=0),
+            "incidencias": {"criticas": 0},
+        }
+        return [r.titulo for r in _reglas(k) if r.area == "Alumbrado público"]
+
+    tele = {"telegestion_cuadros": True, "cuadros_telegestion": 190}
+    rojo = _overview(**tele, cuadros_sin_comunicacion=50, alarmas_cuadros=1)
+    sem = direccion_service._semaforo_alumbrado(rojo)
+    assert sem.estado == "rojo" and sem.indicador_clave.startswith("140/190 cuadros en línea")
+    assert reglas(rojo) == ["Revisar los cuadros de alumbrado sin comunicación o con alarmas"]
+    ambar = _overview(**tele, cuadros_sin_comunicacion=0, alarmas_cuadros=2)
+    assert direccion_service._semaforo_alumbrado(ambar).estado == "ambar"
+    verde = _overview(**tele, cuadros_sin_comunicacion=0, alarmas_cuadros=0)
+    assert direccion_service._semaforo_alumbrado(verde).estado == "verde"
+    assert reglas(verde) == []
+    sin_tele = _overview()
+    assert (
+        "telegestión pendiente" in direccion_service._semaforo_alumbrado(sin_tele).indicador_clave
+    )

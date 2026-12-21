@@ -8,7 +8,8 @@ Integración de **solo lectura** con la plataforma WeLight de SOL-X, que teleges
 |---|---|---|
 | 1 · Acceso y verificación | Conector de solo lectura (`connectors/welight.py`), `services/welight_service.py` y verificador `python -m nijar_dti.workers.verificar_welight` | ✅ (sobre el entorno de integración de SOL-X) |
 | 2a · Motor de sincronización | Comunicaciones de cada cuadro (`metadatos.welight`), consumo diario y horario por cuadro (tabla `alumbrado_energia_diaria`, migración `024`), alarmas en «Registros»; bucle cada 5 min y CLI `sincronizar_welight` | ✅ hecho, **apagado** (`WELIGHT_SINCRONIZAR=false`) hasta que SOL-X migre los equipos |
-| 2b · Panel por cuadro | Vertical y Vista de Gobierno en modo «telegestión por cuadro» (cuadros en línea, alarmas, curva de consumo) y averías | ⏳ |
+| 2b · Panel por cuadro | Vertical, semáforo, recomendaciones y Vista de Gobierno en modo «telegestión por cuadro» (cuadros en línea, alarmas, curva de consumo) | ✅ hecho; se activa solo con datos reales (ver abajo) |
+| Averías (`/issue/`) | Mantenimiento correctivo de WeLight | ⏳ cuando SOL-X aclare los códigos de estado y tipo |
 
 La fase 1 **no escribe nada en la base de datos**: el entorno de integración que facilita SOL-X tiene solo el inventario de Níjar con equipos ficticios y datos copiados de enero a junio de 2026.
 
@@ -75,7 +76,18 @@ Qué guarda (solo para los cuadros de WeLight que casan por nombre con el invent
 - **Consumo** (cada día a partir de `WELIGHT_HORA_ENERGIA`, hora de Madrid): kWh, kvarh, las 24 horas (23/25 en los cambios de hora) y las horas encendido de ayer, en `alumbrado_energia_diaria` (una fila por cuadro y día; repetir no duplica).
 - **Alarmas** (cada 5 min): cada alarma que salta o se resuelve, en «Registros» de Alumbrado (tipo `alarma`, origen `welight`, en español). Críticas: apagado inesperado, fallo de alimentación y fallo de comunicación de la UCA; el resto, aviso; las resueltas, info. Nunca se repite un evento.
 
-No cambia `comunicaciones` ni `estado` de los cuadros: el panel todavía entiende «con telemetría» como telemetría punto a punto y la UCA mide por cuadro. Eso cambia en la fase 2b.
+No cambia `comunicaciones` ni `estado` de los cuadros en la base de datos: el inventario sigue «sin telemetría» punto a punto (la UCA mide por cuadro, no por luminaria).
+
+## Panel por cuadro (fase 2b)
+
+Se activa **solo** cuando la sincronización está al día (algún cuadro revisado en las últimas 24 h) **y** al menos un cuadro ha comunicado alguna vez (`alumbrado_welight_service.estado_telegestion`). Con los equipos ficticios del entorno de integración (ninguno ha comunicado) o con la sincronización parada más de un día, todo sigue como antes («telegestión pendiente»).
+
+Con la telegestión activa:
+
+- **Vertical**: `/verticales/alumbrado/cuadros` devuelve comunicaciones («en línea» / «sin comunicación»), estado (`operativo`, `alerta` si tiene alarmas, `sin_comunicacion`), alarmas y `ultima_comunicacion` de cada cuadro; el resumen cuenta cuadros online y en alerta con ella (`AlumbradoOverview.telegestion_cuadros`, `cuadros_telegestion`, `cuadros_sin_comunicacion`, `alarmas_cuadros`).
+- **Semáforo**: rojo si más del 20 % de los cuadros no comunica, ámbar con algún cuadro sin comunicación o alguna alarma.
+- **Recomendaciones**: «Revisar los cuadros de alumbrado sin comunicación o con alarmas» (alta si falla más del 20 %).
+- **Vista de Gobierno → Alumbrado**: hero con cuadros en línea y alarmas activas, KPI «Cuadros en línea» (sustituye a «Disponibilidad», que por luminaria sigue sin conocerse), bloque «Alarmas de los cuadros» (últimos 7 días de «Registros»), «Curva de consumo del alumbrado» (kWh por hora del último día, suma de todos los cuadros, horas de encendido medianas y cuadros que más consumen) y la fuente «Telegestión SOL-X (cuadros)» como real.
 
 ```bash
 # Vista previa (lee la API, calcula y deshace)

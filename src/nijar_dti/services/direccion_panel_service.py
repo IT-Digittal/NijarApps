@@ -34,6 +34,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from nijar_dti.config import get_settings
+from nijar_dti.connectors.welight import horas_del_dia
 from nijar_dti.models.alumbrado import CuadroMando, Luminaria, ZonaAlumbrado
 from nijar_dti.models.energia_datadis import ConsumoHorarioEnergia, EnergiaMunicipioDiario
 from nijar_dti.models.evento_turistico import EventoTuristico
@@ -64,6 +65,7 @@ from nijar_dti.schemas.direccion import (
     SerieGrafico,
 )
 from nijar_dti.services import (
+    alumbrado_welight_service,
     consumo_ia_service,
     dashboards_service,
     demo_actividad_service,
@@ -1349,6 +1351,69 @@ def _telegestion(cuadros: list[CuadroMando]) -> str:
     return fabricantes.most_common(1)[0][0] if fabricantes else "punto a punto"
 
 
+def _bloque_alarmas_telegestion(avisos: list[Any], o: Any, tele: str) -> BloquePanel:
+    """Últimas alarmas y pérdidas de comunicación de la telegestión por cuadro."""
+    if not avisos:
+        return pendiente(
+            "Alarmas de los cuadros",
+            f"Sin alarmas ni pérdidas de comunicación en los últimos 7 días "
+            f"({o.cuadros_telegestion - o.cuadros_sin_comunicacion} de "
+            f"{o.cuadros_telegestion} cuadros en línea).",
+            7,
+        )
+    items = []
+    for r in avisos:
+        local = r.momento.astimezone(ZoneInfo("Europe/Madrid"))
+        items.append(
+            {
+                "dia": f"{local:%d}",
+                "mes": _MESES[local.month - 1],
+                "titulo": r.mensaje,
+                "detalle": f"{local:%H:%M} · "
+                + ("crítica" if r.severidad == "critico" else "aviso"),
+                "derecha": r.activo_codigo or "",
+            }
+        )
+    return BloquePanel(
+        tipo="eventos",
+        titulo="Alarmas de los cuadros",
+        subtitulo=(
+            f"Telegestión {tele} · {o.cuadros_sin_comunicacion} cuadros sin comunicación · "
+            f"{o.alarmas_cuadros} "
+            + ("alarma activa" if o.alarmas_cuadros == 1 else "alarmas activas")
+        ),
+        origen="real",
+        ancho=7,
+        items=items,
+        pie="Últimos 7 días · el detalle completo está en Alumbrado → Registros",
+    )
+
+
+def _bloque_curva_telegestion(c: Any, tele: str) -> BloquePanel:
+    """Curva horaria de consumo del último día (suma de todos los cuadros)."""
+    horas = [
+        h.astimezone(ZoneInfo("Europe/Madrid")).strftime("%H")
+        for h in horas_del_dia(c.fecha, ZoneInfo("Europe/Madrid"))
+    ]
+    encendido = f" · encendido mediano {fmt_num(c.horas_encendido)} h" if c.horas_encendido else ""
+    return BloquePanel(
+        tipo="barras",
+        titulo="Curva de consumo del alumbrado",
+        subtitulo=(f"{c.fecha:%d/%m/%Y} · {fmt_num(c.kwh)} kWh en {c.cuadros} cuadros{encendido}"),
+        origen="real",
+        ancho=12,
+        alto=240,
+        etiquetas=horas[: len(c.horas)],
+        series=[SerieGrafico(nombre="kWh", valores=c.horas, color="gold")],
+        unidad="kWh",
+        decimales=1,
+        pie=(
+            f"Telegestión {tele} · kWh por hora local · más consumo: "
+            + ", ".join(f"{cod} ({fmt_num(v)} kWh)" for cod, v in c.mayores[:3])
+        ),
+    )
+
+
 async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
     s = get_settings()
     k = await direccion_service._kpis(db)
@@ -1405,6 +1470,11 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
     yoy = _yoy(hist)
 
     tele = _telegestion(cuadros)
+    # Telegestión por cuadro sincronizada (WeLight): comunicaciones, alarmas y curva reales
+    tele_cuadro = real_sin_tele and o.telegestion_cuadros
+    en_linea = o.cuadros_telegestion - o.cuadros_sin_comunicacion
+    consumo_dia = await alumbrado_welight_service.consumo_ultimo_dia(db) if tele_cuadro else None
+    avisos_tele = await alumbrado_welight_service.alarmas_recientes(db) if tele_cuadro else []
     cups_alumbrado = {
         c for q in cuadros if isinstance(q.metadatos, dict) for c in q.metadatos.get("cups") or []
     }
@@ -1467,7 +1537,9 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
             items=[
                 {"valor": fmt_num(pendientes), "texto": "VSAP/HM por renovar"},
                 {"valor": f"{fmt_num(o.potencia_instalada_kw)} kW", "texto": "potencia instalada"},
-                {"valor": fmt_num(o.cuadros_total), "texto": "cuadros de mando"}
+                {"valor": f"{en_linea} / {o.cuadros_telegestion}", "texto": "cuadros en línea"}
+                if tele_cuadro
+                else {"valor": fmt_num(o.cuadros_total), "texto": "cuadros de mando"}
                 if real_sin_tele
                 else {
                     "valor": f"{o.cuadros_online} / {o.cuadros_total}",
@@ -1526,7 +1598,9 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
         else pendiente(
             "Luminarias con problemas", "No hay luminarias en avería ni sin comunicación.", 6
         ),
-        pendiente(
+        _bloque_alarmas_telegestion(avisos_tele, o, tele)
+        if tele_cuadro
+        else pendiente(
             "Averías y alarmas de los cuadros",
             f"Llegarán al conectar la telegestión {tele} de los {fmt_num(o.cuadros_total)} "
             "cuadros: averías, pérdidas de comunicación y alarmas en tiempo real.",
@@ -1555,9 +1629,14 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
             "Cuadros de mando con alarmas", "Todos los cuadros funcionan sin alarmas.", 7
         ),
         bloque_recs("Alumbrado", ancho=5),
-        pendiente(
+        _bloque_curva_telegestion(consumo_dia, tele)
+        if consumo_dia
+        else pendiente(
             "Curva de encendido por cuadro",
-            "Disponible al integrar la telegestión punto a punto o las curvas horarias de Datadis privado: detectará encendidos fuera de horario y regulación que no actúa.",
+            f"Llegará con el primer día de consumo de la telegestión {tele}: detectará "
+            "encendidos fuera de horario y regulación que no actúa."
+            if tele_cuadro
+            else "Disponible al integrar la telegestión punto a punto o las curvas horarias de Datadis privado: detectará encendidos fuera de horario y regulación que no actúa.",
             12,
         ),
         bloque_fuentes(
@@ -1572,8 +1651,10 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
                 ("Precio del kWh y factor VSAP", "estimado"),
                 ("Previsión estacional", "modelo"),
                 (
-                    f"Telegestión {tele}" if real_sin_tele else "Telegestión punto a punto",
-                    "integrar",
+                    f"Telegestión {tele} (cuadros)"
+                    if real_sin_tele
+                    else "Telegestión punto a punto",
+                    "real" if tele_cuadro else "integrar",
                 ),
                 ("Datadis privado (curvas por cuadro)", "integrar"),
             ]
@@ -1595,7 +1676,11 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
             sem,
             f"El LED ahorra {fmt_num(ahorro_mes)} € al mes; quedan {fmt_num(pendientes)} luminarias VSAP/HM por renovar",
             (
-                f"Inventario WeLight: {fmt_num(o.total_luminarias)} puntos de luz en "
+                f"Telegestión {tele}: {en_linea} de {o.cuadros_telegestion} cuadros en línea · "
+                f"{o.alarmas_cuadros} "
+                + ("alarma activa" if o.alarmas_cuadros == 1 else "alarmas activas")
+                if tele_cuadro
+                else f"Inventario WeLight: {fmt_num(o.total_luminarias)} puntos de luz en "
                 f"{fmt_num(o.cuadros_total)} cuadros · telegestión {tele} pendiente de conectar"
                 if real_sin_tele
                 else f"{o.incidencias_abiertas} incidencias abiertas · {o.cuadros_alerta} cuadros en alerta"
@@ -1606,6 +1691,13 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
                 else ""
             ),
             [
+                (f"{en_linea} / {o.cuadros_telegestion}", "Cuadros en línea"),
+                (fmt_num(o.alarmas_cuadros), "Alarmas activas"),
+                (fmt_num(o.total_luminarias), "Puntos de luz"),
+                (f"{fmt_num(o.potencia_instalada_kw)} kW", "Potencia instalada"),
+            ]
+            if tele_cuadro
+            else [
                 (fmt_num(o.total_luminarias), "Puntos de luz"),
                 (fmt_num(o.cuadros_total), "Cuadros de mando"),
                 (fmt_num(len(cups_alumbrado)), "CUPS de alumbrado"),
@@ -1665,6 +1757,16 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
                         color="coral",
                     ),
                     kpi(
+                        "Cuadros en línea",
+                        fmt_num(100 * en_linea / (o.cuadros_telegestion or 1), 1),
+                        unidad="%",
+                        detalle=f"{en_linea} de {o.cuadros_telegestion} · telegestión {tele}",
+                        icono="bulb",
+                        color="sky",
+                        color_valor="coral" if o.cuadros_sin_comunicacion else None,
+                    )
+                    if tele_cuadro
+                    else kpi(
                         "Disponibilidad",
                         "—",
                         detalle=f"con la telegestión {tele}",
