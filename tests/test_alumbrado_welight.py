@@ -619,9 +619,8 @@ async def test_tick_facturacion_semanal_por_lotes(
     monkeypatch.setattr(svc, "resolver_organizacion", _org)
     monkeypatch.setattr(svc, "FACTURACION_POR_VUELTA", 1)
     estado = svc.EstadoBucle()
-    hecho = await svc.tick(
-        None, estado, cliente=cliente, ahora=AHORA
-    )  # lunes  # type: ignore[arg-type]
+    # AHORA es lunes: se encola la semana anterior
+    hecho = await svc.tick(None, estado, cliente=cliente, ahora=AHORA)  # type: ignore[arg-type]
     assert estado.periodo_facturacion == (date(2026, 12, 14), date(2026, 12, 20))
     assert hecho["facturacion"]["cuadros"] == 1 and hecho["facturacion"]["pendientes"] == 1
     hecho = await svc.tick(None, estado, cliente=cliente, ahora=AHORA + timedelta(minutes=5))  # type: ignore[arg-type]
