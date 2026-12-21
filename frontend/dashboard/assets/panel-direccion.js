@@ -104,6 +104,7 @@ const DIR_CSS = `
 #view-direccion .vg-chip{display:flex;flex-direction:column;gap:2px;padding:9px 14px;border-radius:14px;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.24);backdrop-filter:blur(8px);min-width:108px}
 #view-direccion .vg-chip b{font-family:var(--fd);font-size:19px;font-weight:900;font-variant-numeric:tabular-nums}
 #view-direccion .vg-chip span{font-size:10.5px;opacity:.86;letter-spacing:.03em;text-transform:uppercase}
+#view-direccion .vg-chip-origen{align-self:flex-start;margin-top:3px;padding:1px 7px;border-radius:999px;font-style:normal;font-size:9.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:#6d4c00;background:#fff8e1}
 #view-direccion .vg-ring{position:relative;width:128px;height:128px;border-radius:50%;display:grid;place-items:center}
 #view-direccion .vg-ring::before{content:"";position:absolute;inset:11px;border-radius:50%;background:rgba(6,18,40,.86)}
 #view-direccion .vg-ring div{position:relative;text-align:center;line-height:1.05}
@@ -305,7 +306,7 @@ function hero(h) {
     : (h.estado ? '<span class="vg-estado"><span class="vg-dot vg-dot--' + h.estado + '"></span>' + esc(h.frase || FRASE[h.estado]) + "</span>" : "");
   return '<section class="vg-hero" style="background-image:' + (FONDO[h.fondo] || FONDO.hero) + '">' +
     "<div><div class=\"vg-hero-top\">" + top + "</div><h2>" + esc(h.titulo) + '</h2><div class="vg-hero-sub">' + esc(h.subtitulo) + "</div>" +
-    '<div class="vg-chips" data-chips>' + (h.chips || []).map((c) => '<div class="vg-chip"><b>' + esc(c.valor) + "</b><span>" + esc(c.etiqueta) + "</span></div>").join("") +
+    '<div class="vg-chips" data-chips>' + (h.chips || []).map((c) => '<div class="vg-chip"><b>' + esc(c.valor) + "</b><span>" + esc(c.etiqueta) + "</span>" + (c.origen === "demo" || c.origen === "mixto" ? '<i class="vg-chip-origen">' + esc(TAG_TXT[c.origen]) + "</i>" : "") + "</div>").join("") +
     "</div></div>" + ring + "</section>";
 }
 

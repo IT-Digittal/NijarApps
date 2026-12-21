@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     # Ejecuta seed_loader (idempotente) en el arranque. True en dev/staging,
     # False en producción para no tocar datos reales sin querer.
     run_seeds_on_startup: bool = True
+    # Actividad de demostración del seed (visitas de tótem y web/app, chatbot).
+    # Sin valor: se genera en desarrollo y pruebas, nunca en producción.
+    demo_actividad: bool | None = None
 
     # --- Redis ---
     redis_url: str = "redis://redis:6379/0"

@@ -165,6 +165,8 @@ TipoBloque = Literal[
 class ChipHero(BaseModel):
     valor: str
     etiqueta: str
+    # Solo cuando el dato no es real (demo o mezcla); sin valor no se marca nada.
+    origen: OrigenDato | None = None
 
 
 class AnilloHero(BaseModel):
