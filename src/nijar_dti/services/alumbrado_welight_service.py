@@ -40,6 +40,8 @@ from nijar_dti.connectors.welight import (
     ClienteWeLight,
     ComunicacionCuadro,
     EventoAlarma,
+    Facturacion,
+    WeLightError,
     energia_por_dia,
     horas_encendido,
     normalizar_nombre,
@@ -342,7 +344,10 @@ async def guardar_facturacion(
     coste: float | None,
     coste_teorico: float | None,
 ) -> None:
-    """Upsert solo de los importes: no toca el consumo ya guardado del día."""
+    """Upsert solo de los importes: no toca el consumo ya guardado del día.
+
+    Un importe que llega vacío (p. ej. la teórica falló) no borra el que ya había.
+    """
     valores = {
         "cuadro_codigo": cuadro.codigo,
         "fecha": fecha,
@@ -356,8 +361,10 @@ async def guardar_facturacion(
         sentencia.on_conflict_do_update(
             constraint="uq_alumbrado_energia_cuadro_dia",
             set_={
-                "coste": sentencia.excluded.coste,
-                "coste_teorico": sentencia.excluded.coste_teorico,
+                "coste": func.coalesce(sentencia.excluded.coste, EnergiaCuadroDiaria.coste),
+                "coste_teorico": func.coalesce(
+                    sentencia.excluded.coste_teorico, EnergiaCuadroDiaria.coste_teorico
+                ),
                 "welight_id": sentencia.excluded.welight_id,
                 "updated_at": func.now(),
             },
@@ -412,14 +419,24 @@ async def sincronizar_facturacion(
     dias = 0
     coste_total = teorico_total = 0.0
     con_dato = 0
+    errores: list[str] = []
+
+    async def leer(wid: int, desde_ts: int, hasta_ts: int, teorica: bool) -> Facturacion:
+        # Un fallo de WeLight en un cuadro (p. ej. un 500 de la teórica) no para el resto:
+        # se guarda lo que haya llegado y se informa.
+        try:
+            bruto = await cliente.facturacion(wid, desde_ts, hasta_ts, teorica=teorica)
+        except WeLightError as exc:
+            errores.append(f"{pares[wid].codigo} ({'teórica' if teorica else 'real'}): {exc}")
+            return Facturacion()
+        return parsear_facturacion(bruto, ZONA)
+
     for wid, q in pares.items():
         guardados = 0
         for ini, fin in tramos:
             desde_ts, hasta_ts = _ts_dia(ini), _ts_dia(fin + timedelta(days=1))
-            real = parsear_facturacion(await cliente.facturacion(wid, desde_ts, hasta_ts), ZONA)
-            teorica = parsear_facturacion(
-                await cliente.facturacion(wid, desde_ts, hasta_ts, teorica=True), ZONA
-            )
+            real = await leer(wid, desde_ts, hasta_ts, False)
+            teorica = await leer(wid, desde_ts, hasta_ts, True)
             for d in sorted(set(real.diaria) | set(teorica.diaria)):
                 if not ini <= d <= fin:
                     continue
@@ -439,6 +456,8 @@ async def sincronizar_facturacion(
         "coste": round(coste_total, 2),
         "coste_teorico": round(teorico_total, 2),
         "llamadas": necesarias,
+        "errores": len(errores),
+        "ejemplos_errores": errores[:5],
     }
 
 

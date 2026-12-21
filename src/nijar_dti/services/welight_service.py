@@ -258,9 +258,14 @@ async def verificar(db: AsyncSession | None = None) -> dict[str, Any]:
         desde = hasta - timedelta(days=7)
         salida: dict[str, Any] = {"cuadro": cuadro.nombre}
         for clave, teorica in (("real", False), ("teorica", True)):
-            bruto = await cliente.facturacion(
-                cuadro.id, int(desde.timestamp()), int(hasta.timestamp()), teorica=teorica
-            )
+            try:
+                bruto = await cliente.facturacion(
+                    cuadro.id, int(desde.timestamp()), int(hasta.timestamp()), teorica=teorica
+                )
+            except WeLightError as exc:
+                # Cada una por separado: un 500 de la teórica no debe ocultar la real.
+                salida[clave] = {"error": str(exc)}
+                continue
             f = parsear_facturacion(bruto, ZoneInfo("Europe/Madrid"))
             salida[clave] = {
                 "formato": type(bruto).__name__
@@ -271,6 +276,8 @@ async def verificar(db: AsyncSession | None = None) -> dict[str, Any]:
                 "total": f.total,
                 "anual": f.anual,
             }
+        if all("error" in salida[k] for k in ("real", "teorica")):
+            raise WeLightError(salida["teorica"]["error"])
         return salida
 
     await apartado("facturacion", _facturacion)

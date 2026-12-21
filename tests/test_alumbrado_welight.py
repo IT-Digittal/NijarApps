@@ -34,6 +34,7 @@ class Api:
         self.eventos: list[dict[str, Any]] = []
         self.ventana = ("2026-12-21T10:00:00Z", "2026-12-21T10:05:00Z")
         self.contador: dict[str, list[list[float]]] = {}
+        self.teorica_falla: set[int] = set()  # cuadros cuya facturación teórica da 500
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
         self.peticiones.append(req)
@@ -80,6 +81,8 @@ class Api:
             d14 = int(datetime(2026, 12, 14, tzinfo=MADRID).timestamp())
             d15 = int(datetime(2026, 12, 15, tzinfo=MADRID).timestamp())
             teorica = ruta.startswith("/theoretical")
+            if teorica and int(ruta.strip("/").split("/")[-1]) in self.teorica_falla:
+                return httpx.Response(500, json={"error_message": "Sorry"})
             serie = {"daily": [[d14, 2.0 if teorica else 2.5], [d15, 2.0]], "yearly": []}
             return httpx.Response(200, json={"cost": [serie]} if teorica else [serie])
         return httpx.Response(404, text="no")
@@ -315,6 +318,23 @@ async def test_rellenar_por_semanas_y_tope(
             date(2026, 6, 30),
             max_llamadas=10,
         )
+
+
+async def test_facturacion_un_fallo_no_para_el_resto(
+    bd: SimpleNamespace, cliente: wl.ClienteWeLight, api: Api
+) -> None:
+    # Como en el entorno de integración: la teórica de un cuadro responde 500.
+    api.teorica_falla = {1002}
+    r = await svc.sincronizar_facturacion(
+        None,  # type: ignore[arg-type]
+        cliente,
+        44,
+        date(2026, 12, 14),
+        date(2026, 12, 20),
+    )
+    assert r["errores"] == 1 and "teórica" in r["ejemplos_errores"][0]
+    assert r["dias_guardados"] == 4  # la real del cuadro que falla también se guarda
+    assert ("CM-140", 1002, date(2026, 12, 14), 2.5, None) in bd.facturacion
 
 
 # ------------------------------------------------------------------- alarmas --
