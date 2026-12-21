@@ -26,7 +26,7 @@ vista previa).
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -43,6 +43,7 @@ from nijar_dti.connectors.welight import (
     energia_por_dia,
     horas_encendido,
     normalizar_nombre,
+    parsear_facturacion,
 )
 from nijar_dti.core.logging import get_logger
 from nijar_dti.models.alumbrado import CuadroMando, EnergiaCuadroDiaria
@@ -328,6 +329,179 @@ async def rellenar_energia(
     }
 
 
+# ------------------------------------------------------------- facturación --
+FACTURACION_POR_VUELTA = 10  # cuadros por vuelta del bucle (2 llamadas por cuadro)
+TRAMO_FACTURACION_DIAS = 7  # rango por llamada (la especificación no fija máximo)
+
+
+async def guardar_facturacion(
+    db: AsyncSession,
+    cuadro: CuadroMando,
+    welight_id: int,
+    fecha: date,
+    coste: float | None,
+    coste_teorico: float | None,
+) -> None:
+    """Upsert solo de los importes: no toca el consumo ya guardado del día."""
+    valores = {
+        "cuadro_codigo": cuadro.codigo,
+        "fecha": fecha,
+        "welight_id": welight_id,
+        "coste": coste,
+        "coste_teorico": coste_teorico,
+        "origen": ORIGEN,
+    }
+    sentencia = insert(EnergiaCuadroDiaria).values(id=func.gen_random_uuid(), **valores)
+    await db.execute(
+        sentencia.on_conflict_do_update(
+            constraint="uq_alumbrado_energia_cuadro_dia",
+            set_={
+                "coste": sentencia.excluded.coste,
+                "coste_teorico": sentencia.excluded.coste_teorico,
+                "welight_id": sentencia.excluded.welight_id,
+                "updated_at": func.now(),
+            },
+        )
+    )
+
+
+def _tramos(desde: date, hasta: date, dias: int) -> list[tuple[date, date]]:
+    tramos = []
+    inicio = desde
+    while inicio <= hasta:
+        fin = min(inicio + timedelta(days=dias - 1), hasta)
+        tramos.append((inicio, fin))
+        inicio = fin + timedelta(days=1)
+    return tramos
+
+
+def _ts_dia(d: date) -> int:
+    return int(datetime.combine(d, time(0), ZONA).timestamp())
+
+
+async def sincronizar_facturacion(
+    db: AsyncSession,
+    cliente: ClienteWeLight,
+    org_id: int,
+    desde: date,
+    hasta: date,
+    *,
+    codigos: list[str] | None = None,
+    welight_ids: list[int] | None = None,
+    max_llamadas: int = 500,
+) -> dict[str, Any]:
+    """Facturación real y teórica por día de cada cuadro (2 llamadas por cuadro y tramo)."""
+    if hasta < desde:
+        raise ValueError("La fecha final es anterior a la inicial")
+    cuadros = await _cuadros(db)
+    pares = _por_id_welight(cuadros)
+    if not pares:  # sin comunicaciones sincronizadas: emparejar por nombre con /control/
+        pares = emparejar(cuadros, await cliente.comunicaciones(org_id))
+    if welight_ids is not None:
+        pares = {w: q for w, q in pares.items() if w in set(welight_ids)}
+    if codigos:
+        pares = {w: q for w, q in pares.items() if q.codigo in set(codigos)}
+    tramos = _tramos(desde, hasta, TRAMO_FACTURACION_DIAS)
+    necesarias = 2 * len(pares) * len(tramos)
+    if necesarias > max_llamadas:
+        raise ValueError(
+            f"Harían falta {necesarias} llamadas ({len(pares)} cuadros × {len(tramos)} "
+            f"tramos × 2); el máximo es {max_llamadas}: acotar fechas o cuadros, o subir "
+            "--max-llamadas"
+        )
+    dias = 0
+    coste_total = teorico_total = 0.0
+    con_dato = 0
+    for wid, q in pares.items():
+        guardados = 0
+        for ini, fin in tramos:
+            desde_ts, hasta_ts = _ts_dia(ini), _ts_dia(fin + timedelta(days=1))
+            real = parsear_facturacion(await cliente.facturacion(wid, desde_ts, hasta_ts), ZONA)
+            teorica = parsear_facturacion(
+                await cliente.facturacion(wid, desde_ts, hasta_ts, teorica=True), ZONA
+            )
+            for d in sorted(set(real.diaria) | set(teorica.diaria)):
+                if not ini <= d <= fin:
+                    continue
+                c, t = real.diaria.get(d), teorica.diaria.get(d)
+                await guardar_facturacion(db, q, wid, d, c, t)
+                guardados += 1
+                coste_total += c or 0
+                teorico_total += t or 0
+        dias += guardados
+        con_dato += guardados > 0
+    return {
+        "desde": desde.isoformat(),
+        "hasta": hasta.isoformat(),
+        "cuadros": len(pares),
+        "cuadros_con_dato": con_dato,
+        "dias_guardados": dias,
+        "coste": round(coste_total, 2),
+        "coste_teorico": round(teorico_total, 2),
+        "llamadas": necesarias,
+    }
+
+
+@dataclass
+class ResumenFacturacion:
+    desde: date
+    hasta: date
+    coste: float
+    coste_teorico: float
+    cuadros: int
+    desvios: list[tuple[str, float, float]]  # (código, coste, teórico) de mayor sobrecoste
+
+
+async def resumen_facturacion(db: AsyncSession, dias: int = 35) -> ResumenFacturacion | None:
+    """Facturación de WeLight de los últimos ``dias`` días con dato, por cuadro."""
+    ultima = (
+        await db.execute(
+            select(func.max(EnergiaCuadroDiaria.fecha)).where(
+                EnergiaCuadroDiaria.coste.is_not(None)
+            )
+        )
+    ).scalar()
+    if ultima is None:
+        return None
+    desde = ultima - timedelta(days=dias - 1)
+    primera = (
+        await db.execute(
+            select(func.min(EnergiaCuadroDiaria.fecha)).where(
+                EnergiaCuadroDiaria.coste.is_not(None), EnergiaCuadroDiaria.fecha >= desde
+            )
+        )
+    ).scalar()
+    desde = primera or desde
+    filas = await db.execute(
+        select(
+            EnergiaCuadroDiaria.cuadro_codigo,
+            func.sum(EnergiaCuadroDiaria.coste),
+            func.sum(EnergiaCuadroDiaria.coste_teorico),
+        )
+        .where(EnergiaCuadroDiaria.fecha.between(desde, ultima))
+        .group_by(EnergiaCuadroDiaria.cuadro_codigo)
+    )
+    por_cuadro = [(str(c), float(r or 0), float(t or 0)) for c, r, t in filas.all()]
+    return resumir_facturacion(desde, ultima, por_cuadro)
+
+
+def resumir_facturacion(
+    desde: date, hasta: date, por_cuadro: list[tuple[str, float, float]]
+) -> ResumenFacturacion | None:
+    con_dato = [x for x in por_cuadro if x[1] or x[2]]
+    if not con_dato:
+        return None
+    desvios = sorted((x for x in con_dato if x[2] and x[1] > x[2]), key=lambda x: -(x[1] - x[2]))
+    return ResumenFacturacion(
+        desde=desde,
+        hasta=hasta,
+        coste=round(sum(x[1] for x in con_dato), 2),
+        coste_teorico=round(sum(x[2] for x in con_dato), 2),
+        cuadros=len(con_dato),
+        desvios=desvios[:6],
+    )
+
+
 # ------------------------------------------------------------------ alarmas --
 def clave_evento(e: EventoAlarma) -> str:
     momento = e.momento.isoformat() if e.momento else ""
@@ -417,6 +591,10 @@ class EstadoBucle:
     ultima_hora_comunicaciones: datetime | None = None
     ultimo_dia_energia: date | None = None
     org_id: int | None = None  # se resuelve una vez: ahorra una llamada cada 5 minutos
+    # Facturación semanal, repartida en varias vueltas para no agotar el límite de uso
+    semana_facturacion: date | None = None  # lunes de la semana ya encolada
+    cola_facturacion: list[int] = field(default_factory=list)  # ids WeLight pendientes
+    periodo_facturacion: tuple[date, date] | None = None
 
 
 def segundos_hasta_tick(ahora: datetime, margen: int = 30) -> float:
@@ -474,6 +652,23 @@ async def tick(
     if local.hour >= s.welight_hora_energia and estado.ultimo_dia_energia != local.date():
         hecho["energia"] = await sincronizar_energia(db, cliente, org_id)
         estado.ultimo_dia_energia = local.date()
+
+    # Facturación: cada lunes (desde la hora de la energía) la semana anterior completa,
+    # FACTURACION_POR_VUELTA cuadros en cada vuelta de 5 minutos.
+    lunes = local.date() - timedelta(days=local.weekday())
+    if local.hour >= s.welight_hora_energia and estado.semana_facturacion != lunes:
+        cuadros = await _cuadros(db)
+        estado.cola_facturacion = sorted(_por_id_welight(cuadros))
+        estado.periodo_facturacion = (lunes - timedelta(days=7), lunes - timedelta(days=1))
+        estado.semana_facturacion = lunes
+    if estado.cola_facturacion and estado.periodo_facturacion:
+        lote = estado.cola_facturacion[:FACTURACION_POR_VUELTA]
+        del estado.cola_facturacion[:FACTURACION_POR_VUELTA]
+        desde, hasta = estado.periodo_facturacion
+        hecho["facturacion"] = await sincronizar_facturacion(
+            db, cliente, org_id, desde, hasta, welight_ids=lote
+        )
+        hecho["facturacion"]["pendientes"] = len(estado.cola_facturacion)
     hecho["llamadas"] = cliente.llamadas
     return hecho
 
@@ -587,7 +782,11 @@ class ConsumoDia:
 
 async def consumo_ultimo_dia(db: AsyncSession) -> ConsumoDia | None:
     """Consumo de la telegestión del último día con datos (``alumbrado_energia_diaria``)."""
-    fecha = (await db.execute(select(func.max(EnergiaCuadroDiaria.fecha)))).scalar()
+    fecha = (
+        await db.execute(
+            select(func.max(EnergiaCuadroDiaria.fecha)).where(EnergiaCuadroDiaria.kwh.is_not(None))
+        )
+    ).scalar()
     if fecha is None:
         return None
     filas = (

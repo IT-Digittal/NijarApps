@@ -13,8 +13,9 @@ diario por cuadro, alarmas y averías y activar la telemetría en la vertical.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +27,7 @@ from nijar_dti.connectors.welight import (
     WeLightError,
     claves_inventario,
     normalizar_nombre,
+    parsear_facturacion,
     resumen_comunicaciones,
     ultimo_total,
 )
@@ -140,7 +142,20 @@ async def verificar(db: AsyncSession | None = None) -> dict[str, Any]:
     await apartado("comunicaciones", _comunicaciones)
 
     if db is not None and comunicaciones:
-        cruce = cruzar(await cuadros_plataforma(db), comunicaciones)
+        nuestros = await cuadros_plataforma(db)
+        cruce = cruzar(nuestros, comunicaciones)
+        # ¿Los que no casan como PANEL aparecen en /control/ con otro tipo (p. ej. CIRCUIT)?
+        otros = {
+            normalizar_nombre(c.nombre): c.tipo
+            for c in comunicaciones
+            if c.tipo != "PANEL" and c.nombre
+        }
+        nombre_de = dict(nuestros)
+        otro_tipo = {
+            nombre_de[cod]: otros[normalizar_nombre(nombre_de[cod])]
+            for cod in cruce.solo_plataforma
+            if normalizar_nombre(nombre_de[cod]) in otros
+        }
         informe["cruce"] = {
             "ok": True,
             "casan": len(cruce.casan),
@@ -149,6 +164,8 @@ async def verificar(db: AsyncSession | None = None) -> dict[str, Any]:
             "solo_welight": len(cruce.solo_welight),
             "ejemplos_solo_welight": cruce.solo_welight[:10],
             "ejemplos_solo_plataforma": cruce.solo_plataforma[:10],
+            "solo_plataforma_nombres": [nombre_de[c] for c in cruce.solo_plataforma],
+            "en_control_con_otro_tipo": otro_tipo,
         }
 
     async def _energia() -> dict[str, Any]:
@@ -227,6 +244,31 @@ async def verificar(db: AsyncSession | None = None) -> dict[str, Any]:
         }
 
     await apartado("magnitudes", _variables)
+
+    async def _facturacion() -> dict[str, Any]:
+        cuadro = next((c for c in comunicaciones if c.tipo == "PANEL"), None)
+        if cuadro is None:
+            return {"cuadro": None}
+        hasta = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        desde = hasta - timedelta(days=7)
+        salida: dict[str, Any] = {"cuadro": cuadro.nombre}
+        for clave, teorica in (("real", False), ("teorica", True)):
+            bruto = await cliente.facturacion(
+                cuadro.id, int(desde.timestamp()), int(hasta.timestamp()), teorica=teorica
+            )
+            f = parsear_facturacion(bruto, ZoneInfo("Europe/Madrid"))
+            salida[clave] = {
+                "formato": type(bruto).__name__
+                + (f" {sorted(bruto)[:6]}" if isinstance(bruto, dict) else f" ({len(bruto)})")
+                if isinstance(bruto, dict | list)
+                else type(bruto).__name__,
+                "dias": len(f.diaria),
+                "total": f.total,
+                "anual": f.anual,
+            }
+        return salida
+
+    await apartado("facturacion", _facturacion)
 
     lim = cliente.limite
     informe["uso"] = {

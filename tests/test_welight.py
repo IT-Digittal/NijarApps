@@ -132,6 +132,11 @@ class Servidor:
                 "data": [{"key": "Lamp power", "value": "40"}, {"key": "Model", "value": "X"}],
             }
             return httpx.Response(200, json=_pagina([fila, {"data": []}], 10184))
+        if ruta.startswith(("/invoicing/", "/theoretical-invoicing/")):
+            serie = [{"daily": [[1_766_185_200, 3.5]], "yearly": [[1_766_185_200, 900.0]]}]
+            return httpx.Response(
+                200, json={"cost": serie} if ruta.startswith("/theoretical") else serie
+            )
         if ruta.startswith("/vars/"):
             return httpx.Response(
                 200, json={"vars": ["Ene", "Pow"], "description": {"Ene": "Energía activa"}}
@@ -389,4 +394,5 @@ class TestWorker:
         assert await w.ejecutar(False, False) == 0
         salida = capsys.readouterr().out
         assert "organización 7 (Níjar)" in salida and "Lamp power" in salida
+        assert "Facturación del cuadro" in salida and "total 3.5" in salida
         assert "clave-secreta" not in salida

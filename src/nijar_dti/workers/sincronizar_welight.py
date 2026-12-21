@@ -13,6 +13,8 @@ Uso::
     python -m nijar_dti.workers.sincronizar_welight --eventos           # última ventana de alarmas
     python -m nijar_dti.workers.sincronizar_welight --rellenar 2026-01-01:2026-01-31 \\
         [--cuadro CM-001 ...] [--max-llamadas 500]                      # histórico de consumo
+    python -m nijar_dti.workers.sincronizar_welight --facturacion       # últimos 7 días
+    python -m nijar_dti.workers.sincronizar_welight --facturacion 2026-11-01:2026-11-30
     ... --aplicar                                                       # guardar de verdad
 
 Ojo con ``--eventos``: WeLight entrega cada ventana de 5 minutos una sola vez,
@@ -26,7 +28,7 @@ import argparse
 import asyncio
 import json
 import sys
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from nijar_dti.config import get_settings
@@ -65,12 +67,29 @@ def argumentos(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--energia", action="store_true", help="consumo de ayer por cuadro")
     p.add_argument("--eventos", action="store_true", help="última ventana de alarmas")
     p.add_argument("--rellenar", type=periodo, metavar="DESDE[:HASTA]", help="histórico")
+    p.add_argument(
+        "--facturacion",
+        nargs="?",
+        const="ultimos7",
+        metavar="DESDE[:HASTA]",
+        help="facturación real y teórica por día (por defecto, los últimos 7 días)",
+    )
     p.add_argument("--cuadro", action="append", metavar="CM-xxx", help="solo estos cuadros")
-    p.add_argument("--max-llamadas", type=int, default=500, help="tope para --rellenar")
+    p.add_argument(
+        "--max-llamadas", type=int, default=500, help="tope para --rellenar y --facturacion"
+    )
     p.add_argument("--aplicar", action="store_true", help="guardar (si no, vista previa)")
     p.add_argument("--json", action="store_true", help="resultado en JSON")
     a = p.parse_args(argv)
-    if not (a.comunicaciones or a.energia or a.eventos or a.rellenar):
+    if a.facturacion == "ultimos7":
+        ayer = date.today() - timedelta(days=1)
+        a.facturacion = (ayer - timedelta(days=6), ayer)
+    elif a.facturacion:
+        try:
+            a.facturacion = periodo(a.facturacion)
+        except argparse.ArgumentTypeError as exc:
+            p.error(f"--facturacion: {exc}")
+    if not (a.comunicaciones or a.energia or a.eventos or a.rellenar or a.facturacion):
         a.comunicaciones = a.energia = True
     return a
 
@@ -89,6 +108,17 @@ async def ejecutar(a: argparse.Namespace) -> dict[str, Any]:
         if a.rellenar:
             desde, hasta = a.rellenar
             resultado["historico"] = await svc.rellenar_energia(
+                db,
+                cliente,
+                org_id,
+                desde,
+                hasta,
+                codigos=a.cuadro,
+                max_llamadas=a.max_llamadas,
+            )
+        if a.facturacion:
+            desde, hasta = a.facturacion
+            resultado["facturacion"] = await svc.sincronizar_facturacion(
                 db,
                 cliente,
                 org_id,

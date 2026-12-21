@@ -17,6 +17,8 @@ mando del alumbrado de Níjar (dispositivos UCA). La API v4 se documenta en
 - ``GET /issue/`` → averías (mantenimiento correctivo).
 - ``GET /inventory/``, ``GET /asset/`` → inventario y árbol de activos.
 - ``GET /vars/{id}/``, ``GET /last-data/{id}/``, ``GET /metrics/{id}/`` → magnitudes.
+- ``GET /invoicing/{id}/``, ``GET /theoretical-invoicing/{id}/`` → facturación
+  real y teórica de un cuadro entre dos fechas (series diaria y anual).
 
 Detalles de la API:
 
@@ -429,6 +431,54 @@ def horas_encendido(horas: list[float | None]) -> float | None:
     return float(sum(1 for v in valores if v > umbral))
 
 
+@dataclass
+class Facturacion:
+    """Facturación de un activo: importes por día (hora de Madrid) y por año."""
+
+    diaria: dict[date, float] = field(default_factory=dict)
+    anual: dict[int, float] = field(default_factory=dict)
+
+    @property
+    def total(self) -> float:
+        return round(sum(self.diaria.values()), 2)
+
+
+def _momento_ts(v: Any) -> datetime | None:
+    """Marca de tiempo en segundos o milisegundos (la especificación no lo fija)."""
+    n = _real(v)
+    if n is None:
+        return None
+    return datetime.fromtimestamp(n / 1000 if n > 1e11 else n, UTC)
+
+
+def parsear_facturacion(datos: Any, zona: tzinfo) -> Facturacion:
+    """``[{"daily": [[ts, importe], ...], "yearly": [[ts, importe], ...]}]``.
+
+    ``/theoretical-invoicing/`` envuelve la misma lista en ``{"cost": [...]}``.
+    Si varios elementos traen el mismo día se suman (p. ej., varios conceptos).
+    """
+    if isinstance(datos, dict):
+        datos = datos.get("cost") if "cost" in datos else [datos]
+    salida = Facturacion()
+    for bloque in datos if isinstance(datos, list) else []:
+        if not isinstance(bloque, dict):
+            continue
+        for clave, destino in (("daily", "diaria"), ("yearly", "anual")):
+            for par in bloque.get(clave) or []:
+                if not (isinstance(par, list | tuple) and len(par) >= 2):
+                    continue
+                momento, importe = _momento_ts(par[0]), _real(par[1])
+                if momento is None or importe is None:
+                    continue
+                local = momento.astimezone(zona)
+                if destino == "diaria":
+                    d = local.date()
+                    salida.diaria[d] = round(salida.diaria.get(d, 0.0) + importe, 4)
+                else:
+                    salida.anual[local.year] = round(salida.anual.get(local.year, 0.0) + importe, 4)
+    return salida
+
+
 def claves_inventario(objetos: list[dict[str, Any]]) -> dict[str, int]:
     """Nombres de las propiedades (``data[].key``) del inventario y en cuántas filas salen."""
     cuenta: dict[str, int] = {}
@@ -611,6 +661,15 @@ class ClienteWeLight:
             },
         )
         return parsear_metricas(datos if isinstance(datos, dict) else {})
+
+    async def facturacion(
+        self, activo_id: int, desde_ts: int, hasta_ts: int, *, teorica: bool = False
+    ) -> Any:
+        """Facturación real (``/invoicing/``) o teórica (``/theoretical-invoicing/``), en bruto."""
+        ruta = "theoretical-invoicing" if teorica else "invoicing"
+        return await self.obtener(
+            f"{ruta}/{int(activo_id)}/", {"start_ts": int(desde_ts), "end_ts": int(hasta_ts)}
+        )
 
     async def ultimo_dato(self, activo_id: int) -> dict[str, Any]:
         datos = await self.obtener(f"last-data/{int(activo_id)}/")

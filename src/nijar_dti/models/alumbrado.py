@@ -143,3 +143,7 @@ class EnergiaCuadroDiaria(Base, TimestampMixin):
     horas: Mapped[list[float | None] | None] = mapped_column(JSON, default=None)
     horas_encendido: Mapped[float | None] = mapped_column(Numeric(4, 1), default=None)
     origen: Mapped[str] = mapped_column(String(20), default="welight")
+    # Facturación de WeLight (/invoicing/ y /theoretical-invoicing/), en la moneda
+    # de la organización (euros en Níjar)
+    coste: Mapped[float | None] = mapped_column(Numeric(12, 2), default=None)
+    coste_teorico: Mapped[float | None] = mapped_column(Numeric(12, 2), default=None)

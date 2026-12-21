@@ -1389,6 +1389,43 @@ def _bloque_alarmas_telegestion(avisos: list[Any], o: Any, tele: str) -> BloqueP
     )
 
 
+def _bloque_facturacion_welight(f: Any, tele: str) -> BloquePanel:
+    """Facturación real frente a teórica de los cuadros y los mayores sobrecostes."""
+
+    def eur(v: float) -> str:
+        return fmt_num(v, 2 if abs(v) < 100 else 0)
+
+    desvio = f.coste - f.coste_teorico
+    pct = 100 * desvio / f.coste_teorico if f.coste_teorico else None
+    resumen = f"{eur(f.coste)} € facturados frente a {eur(f.coste_teorico)} € teóricos"
+    if pct is not None:
+        resumen += f" ({'+' if desvio >= 0 else ''}{fmt_num(pct, 1)} %)"
+    return BloquePanel(
+        tipo="ranking",
+        titulo="Facturación de los cuadros: real frente a teórica",
+        subtitulo=(
+            f"{f.desde:%d/%m} – {f.hasta:%d/%m/%Y} · {resumen} · {f.cuadros} cuadro{'s' if f.cuadros != 1 else ''}"
+        ),
+        origen="real",
+        ancho=12,
+        items=[
+            {
+                "nombre": codigo,
+                "valor": round(real - teorico, 2),
+                "texto": f"+{eur(real - teorico)} € · {eur(real)} € de {eur(teorico)} € teóricos",
+                "color": "coral" if i < 3 else "gold",
+            }
+            for i, (codigo, real, teorico) in enumerate(f.desvios)
+        ],
+        pie=(
+            f"Telegestión {tele} · cuadros cuya facturación supera la teórica: revisar "
+            "potencia contratada, tarifa o consumos fuera de horario"
+            if f.desvios
+            else f"Telegestión {tele} · ningún cuadro factura por encima de su coste teórico"
+        ),
+    )
+
+
 def _bloque_curva_telegestion(c: Any, tele: str) -> BloquePanel:
     """Curva horaria de consumo del último día (suma de todos los cuadros)."""
     horas = [
@@ -1475,6 +1512,10 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
     en_linea = o.cuadros_telegestion - o.cuadros_sin_comunicacion
     consumo_dia = await alumbrado_welight_service.consumo_ultimo_dia(db) if tele_cuadro else None
     avisos_tele = await alumbrado_welight_service.alarmas_recientes(db) if tele_cuadro else []
+    facturacion = await alumbrado_welight_service.resumen_facturacion(db) if real_sin_tele else None
+    fuentes_facturacion: list[tuple[str, OrigenDato]] = (
+        [(f"Facturación {tele} por cuadro", "real")] if facturacion else []
+    )
     cups_alumbrado = {
         c for q in cuadros if isinstance(q.metadatos, dict) for c in q.metadatos.get("cups") or []
     }
@@ -1639,6 +1680,7 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
             else "Disponible al integrar la telegestión punto a punto o las curvas horarias de Datadis privado: detectará encendidos fuera de horario y regulación que no actúa.",
             12,
         ),
+        *([_bloque_facturacion_welight(facturacion, tele)] if facturacion else []),
         bloque_fuentes(
             [
                 (
@@ -1657,6 +1699,7 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
                     "real" if tele_cuadro else "integrar",
                 ),
                 ("Datadis privado (curvas por cuadro)", "integrar"),
+                *fuentes_facturacion,
             ]
         ),
         bloque_preguntas(
