@@ -193,6 +193,16 @@ class Settings(BaseSettings):
     # vertical Residuos; -1 desactiva el bucle. Sin credenciales no hace nada.
     sigeus_hora_sincronizacion: int = 7
 
+    # --- Alumbrado: telegestión WeLight (SOL-X), Platform API v4 ---
+    # Solo lectura (clave de API «Read only»). Cabecera
+    # «Authorization: ApiKey {usuario}:{clave}». Sin usuario y clave no se llama.
+    # WELIGHT_ORG_ID: organización de Níjar; 0 = la única que devuelva la API.
+    welight_base_url: str = "https://nijar.welightsolution.com/api/v4"
+    welight_usuario: str = ""
+    welight_api_key: str = ""
+    welight_org_id: int = 0
+    welight_timeout_seconds: int = 20
+
     # --- Datadis (distribuidoras eléctricas) · vertical de Energía ---
     # Datos públicos agregados del municipio: se piden sin credenciales; si
     # Datadis exige identificarse, se usan las de abajo. API privada (CUPS del
