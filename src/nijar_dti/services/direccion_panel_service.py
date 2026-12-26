@@ -682,7 +682,12 @@ async def panel_resumen(db: AsyncSession) -> PanelDireccion:
             "pérdidas de red/mes" if perdidas else "fugas activas",
         ),
         "residuos": (
-            (f"{fmt_num(res.contenedores_ultimo_dia)}", "contenedores vaciados ayer")
+            (
+                f"{fmt_num(res.contenedores_ultimo_dia)}",
+                f"contenedores vaciados el {res.ultimo_dia:%d/%m}"
+                if res.ultimo_dia
+                else "contenedores vaciados",
+            )
             if res.fuente == "sigeus"
             else (f"{fmt_num(res.llenado_alto)}", "contenedores ≥ 80 %")
         ),
