@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from nijar_dti.schemas.direccion import PanelDireccion, RecomendacionIA
+from nijar_dti.schemas.direccion import ChipHero, PanelDireccion, RecomendacionIA
 from nijar_dti.services import direccion_panel_service as dp
 from nijar_dti.services import recomendaciones_service as rs
 
@@ -237,6 +237,16 @@ class TestEtiquetadoDemo:
         fuentes = {it["nombre"]: it["origen"] for it in p.bloques[-1].items}
         assert fuentes == {"Estado de las cámaras": "demo", "Agenda municipal": "real"}
         assert p.aviso and "FD-012" in p.aviso
+
+    def test_cabecera_de_vertical_en_demo(self):
+        panel = self._panel("seguridad")
+        panel.hero.chips = [ChipHero(valor="1", etiqueta="Sin comunicación")]
+        p = dp.etiquetar(panel, self._estado())
+        assert p.hero.chips[0].origen == "demo"
+        demo = {v: v != "seguridad" for v in dp.FUENTE_VERTICAL}
+        panel = self._panel("seguridad")
+        panel.hero.chips = [ChipHero(valor="1", etiqueta="Sin comunicación")]
+        assert dp.etiquetar(panel, self._estado(vertical_demo=demo)).hero.chips[0].origen is None
 
     def test_vertical_integrada_no_se_marca(self):
         demo = {v: v != "seguridad" for v in dp.FUENTE_VERTICAL}
