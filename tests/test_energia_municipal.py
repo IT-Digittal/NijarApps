@@ -146,3 +146,39 @@ class TestRutas:
     )
     def test_requieren_auth(self, client, ruta):
         assert client.get(ruta).status_code == 401
+
+
+class TestEventuales:
+    """Contratos de pocos días (fiestas, ferias): aparte del consumo de los edificios."""
+
+    def _eventual(self, cups, desde="2026/07/14", hasta="2026/07/20"):
+        s = _sum(cups, tipo=None)
+        s.metadatos = {**s.metadatos, "valido_desde": desde, "valido_hasta": hasta}
+        return s
+
+    def test_clasificacion_por_ventana_del_contrato(self):
+        assert em.tipo_de(self._eventual("FERIA")) == "eventual"
+        assert em.tipo_de(self._eventual("ESGRIMA", "2026/06/29", "2026/07/06")) == "eventual"
+        # contrato largo dado de baja: sigue siendo un edificio
+        assert em.tipo_de(self._eventual("BAJA", "2021/06/01", "2025/01/13")) == "edificio"
+        # sin fecha de fin (contrato vigente) o con fechas raras
+        assert em.tipo_de(self._eventual("VIGENTE", "2024/01/01", "")) == "edificio"
+        assert em.tipo_de(self._eventual("RARO", "2026/07/20", "2026/07/14")) == "edificio"
+        assert em.tipo_de(_sum("AP", tipo="alumbrado")) == "alumbrado"
+        assert em.tipo_de(_sum("MANUAL", tipo="eventual")) == "eventual"
+
+    def test_serie_mensual_separa_eventuales(self):
+        sums = [_sum("EDIF"), self._eventual("FERIA"), _sum("AP", tipo="alumbrado")]
+        datos = {"EDIF": _datos(1000.0), "FERIA": _datos(500.0), "AP": _datos(200.0)}
+        a = em.Analisis(date(2026, 11, 15), "2026-10", sums, datos, [], time.monotonic())
+        mes = next(m for m in em.serie_mensual(a) if m.periodo == "2026-01")
+        assert (mes.edificios_kwh, mes.eventuales_kwh, mes.alumbrado_kwh) == (1000.0, 500.0, 200.0)
+        assert mes.kwh == 1700.0
+
+    def test_filtro_eventuales(self):
+        filas = [
+            SimpleNamespace(tipo=t, cups=t, direccion=t, consumo_mes_kwh=1.0)
+            for t in ("edificio", "eventual", "alumbrado")
+        ]
+        assert [f.tipo for f in em.filtrar(filas, "eventuales")] == ["eventual"]
+        assert [f.tipo for f in em.filtrar(filas, "edificios")] == ["edificio"]

@@ -3429,9 +3429,12 @@ async def panel_energia(db: AsyncSession) -> PanelDireccion:
     yoy = _yoy(consumo)
 
     etq_c, series_c, anio = comparativa_anual(consumo, escala=0.001)
+    from nijar_dti.services.energia_municipal_service import tipo_de
+
+    nombres_tipo = {"alumbrado": "Alumbrado", "eventual": "Eventuales (fiestas)"}
     por_tipo: dict[str, float] = defaultdict(float)
     for su in sums:
-        por_tipo[(su.tipo or "otros").capitalize()] += float(su.consumo_mes_kwh)
+        por_tipo[nombres_tipo.get(tipo_de(su), "Edificios")] += float(su.consumo_mes_kwh)
     tipos = sorted(por_tipo.items(), key=lambda kv: -kv[1])
     pal = ["navy", "blue", "teal", "violet", "gold", "sky"]
     top = sorted(sums, key=lambda x: -float(x.consumo_mes_kwh))[:6]
