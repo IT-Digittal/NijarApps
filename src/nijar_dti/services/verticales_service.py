@@ -238,11 +238,19 @@ async def residuos_overview(db: AsyncSession) -> ResiduosOverview:
         ),
         None,
     )
-    ultimo = (
-        await db.execute(
-            select(RecogidaDiariaResiduos).order_by(RecogidaDiariaResiduos.fecha.desc()).limit(1)
-        )
-    ).scalar_one_or_none()
+    recientes = list(
+        (
+            await db.execute(
+                select(RecogidaDiariaResiduos)
+                .order_by(RecogidaDiariaResiduos.fecha.desc())
+                .limit(7)
+            )
+        ).scalars()
+    )
+    # El último día leído puede no tener servicio (25/12, 1/1…): las cifras son las
+    # del último día con recogidas; el retraso de la sincronización, del último leído.
+    leido = recientes[0] if recientes else None
+    ultimo = next((d for d in recientes if d.recogidas), leido)
     hoy = datetime.now(ZoneInfo("Europe/Madrid")).date()
     return ResiduosOverview(
         total=total,
@@ -258,7 +266,7 @@ async def residuos_overview(db: AsyncSession) -> ResiduosOverview:
         contenedores_ultimo_dia=ultimo.contenedores if ultimo else 0,
         kg_pesados_ultimo_dia=float(ultimo.kg_total) if ultimo else 0.0,
         vehiculos_ultimo_dia=ultimo.vehiculos if ultimo else 0,
-        dias_sin_datos=max((hoy - ultimo.fecha).days - 1, 0) if ultimo else None,
+        dias_sin_datos=max((hoy - leido.fecha).days - 1, 0) if leido else None,
     )
 
 
