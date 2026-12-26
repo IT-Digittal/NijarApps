@@ -146,8 +146,35 @@ async def _consumo_curva(db: AsyncSession, cups: list[str], periodo: str) -> flo
     return round(float(total or 0), 2)
 
 
+async def _consumo_suelto(db: AsyncSession, cups: list[str], periodo: str) -> float:
+    """kWh del mes de unos CUPS sin exigir mes completo (eventuales: solo unos días)."""
+    if not cups:
+        return 0.0
+    inicio, fin, _ = rango_mes(periodo)
+    total = (
+        await db.execute(
+            select(func.coalesce(func.sum(ConsumoHorarioEnergia.consumo_kwh), 0)).where(
+                ConsumoHorarioEnergia.cups.in_(cups),
+                ConsumoHorarioEnergia.momento >= inicio,
+                ConsumoHorarioEnergia.momento < fin,
+            )
+        )
+    ).scalar_one()
+    return round(float(total or 0), 2)
+
+
 async def _capturar_energia(db: AsyncSession, periodo: str) -> list[ValorCapturado]:
-    sums = await _cups_reales(db, alumbrado=False)
+    """Consumo estructural de edificios y dependencias (sin alumbrado ni eventuales).
+
+    Los suministros eventuales (fiestas, ferias: contratos de pocos días) se guardan
+    aparte en ``energia.eventuales_kwh``: mezclados disparaban julio y desvirtuaban la
+    comparación entre meses y años.
+    """
+    from nijar_dti.services.energia_municipal_service import es_eventual
+
+    todos = await _cups_reales(db, alumbrado=False)
+    sums = [s for s in todos if not es_eventual(s)]
+    eventuales = [s.cups for s in todos if es_eventual(s)]
     consumo = await _consumo_curva(db, [s.cups for s in sums], periodo)
     if consumo is None:
         return []
@@ -159,6 +186,14 @@ async def _capturar_energia(db: AsyncSession, periodo: str) -> list[ValorCaptura
         ValorCapturado("energia", "consumo_kwh", periodo, consumo, "kWh", "datadis"),
         ValorCapturado(
             "energia", "coste_eur", periodo, round(consumo * precio, 2), "€", "estimado"
+        ),
+        ValorCapturado(
+            "energia",
+            "eventuales_kwh",
+            periodo,
+            await _consumo_suelto(db, eventuales, periodo),
+            "kWh",
+            "datadis",
         ),
     ]
 

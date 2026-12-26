@@ -395,7 +395,8 @@ async def energia_municipal_resumen(
     summary="Suministros municipales (CUPS) con consumo real y análisis de potencia",
 )
 async def energia_municipal_suministros(
-    tipo: Literal["alumbrado", "edificios", "revisar", "autoconsumo", "sin_datos"] | None = None,
+    tipo: Literal["alumbrado", "edificios", "eventuales", "revisar", "autoconsumo", "sin_datos"]
+    | None = None,
     buscar: str | None = Query(None, max_length=80),
     orden: Literal[
         "consumo", "variacion", "ahorro", "utilizacion", "cups", "direccion"
@@ -413,7 +414,8 @@ async def energia_municipal_suministros(
     response_class=Response,
 )
 async def energia_municipal_suministros_csv(
-    tipo: Literal["alumbrado", "edificios", "revisar", "autoconsumo", "sin_datos"] | None = None,
+    tipo: Literal["alumbrado", "edificios", "eventuales", "revisar", "autoconsumo", "sin_datos"]
+    | None = None,
     db: AsyncSession = Depends(get_db),
     user: CurrentUser = Depends(_ver_energia),
 ) -> Response:

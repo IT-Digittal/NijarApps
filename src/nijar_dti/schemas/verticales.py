@@ -397,6 +397,7 @@ class MesConsumoEnergia(BaseModel):
     kwh: float
     alumbrado_kwh: float = 0.0
     edificios_kwh: float = 0.0
+    eventuales_kwh: float = 0.0  # suministros eventuales (fiestas, ferias)
     completo: bool = True  # False = mes en curso o con días sin lectura
 
 
@@ -405,7 +406,7 @@ class SuministroAnalisis(BaseModel):
 
     cups: str
     direccion: str
-    tipo: str  # "alumbrado" | "edificio"
+    tipo: str  # "alumbrado" | "edificio" | "eventual"
     tarifa: str | None = None
     potencia_contratada_kw: float | None = None
     consumo_mes_kwh: float = 0.0
@@ -443,9 +444,11 @@ class ResumenEnergiaMunicipal(BaseModel):
     suministros_con_datos: int = 0
     suministros_alumbrado: int = 0
     suministros_edificios: int = 0
+    suministros_eventuales: int = 0
     consumo_mes_kwh: float = 0.0
     consumo_mes_alumbrado_kwh: float = 0.0
     consumo_mes_edificios_kwh: float = 0.0
+    consumo_mes_eventuales_kwh: float = 0.0
     variacion_mes_pct: float | None = None
     variacion_interanual_pct: float | None = None
     coste_mes_eur: float = 0.0
