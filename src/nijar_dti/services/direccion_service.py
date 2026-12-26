@@ -392,8 +392,17 @@ def _impacto(k: dict[str, Any]) -> ImpactoDireccion:
     s = get_settings()
     alum, ener, big, nps = k["alumbrado"], k["energia"], k["big_data"], k["nps"]
 
-    # Ahorro energético estimado: LED frente a baseline VSAP + autoconsumo FV.
-    ahorro_kwh_alumbrado = alum.consumo_mes_kwh * (s.baseline_consumo_vsap_factor - 1)
+    # Ahorro energético estimado: LED frente a baseline VSAP + autoconsumo FV. Solo
+    # ahorra la parte LED del consumo (reparto por potencia instalada, el mismo que
+    # usa el panel de Alumbrado); sin inventario por tecnología, todo el consumo.
+    kw_total = (
+        alum.potencia_led_kw
+        + alum.potencia_vsap_kw
+        + alum.potencia_solar_kw
+        + alum.potencia_otras_kw
+    )
+    parte_led = alum.potencia_led_kw / kw_total if kw_total else 1.0
+    ahorro_kwh_alumbrado = alum.consumo_mes_kwh * parte_led * (s.baseline_consumo_vsap_factor - 1)
     ahorro_kwh = ahorro_kwh_alumbrado + ener.autoconsumo_mes_kwh
     ahorro_eur = round(ahorro_kwh * s.precio_kwh_eur, 0)
     coste_eur = round(ener.coste_mes_eur + alum.consumo_mes_kwh * s.precio_kwh_eur, 0)
