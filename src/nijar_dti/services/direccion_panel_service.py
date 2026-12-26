@@ -3515,13 +3515,21 @@ async def panel_energia(db: AsyncSession) -> PanelDireccion:
     # tabla de suministros conserva los de demostración y un consumo_mes_kwh del
     # mes en curso a la hora de la última carga: no sirven para comparar).
     try:
-        filas_cups = (await energia_municipal_service.analizar(db)).filas
+        analisis_cups = await energia_municipal_service.analizar(db)
+        filas_cups, periodo_cups = analisis_cups.filas, analisis_cups.periodo
     except Exception:  # noqa: BLE001 — sin Datadis, el panel sigue con el resto
-        filas_cups = []
+        filas_cups, periodo_cups = [], None
     nombres_tipo = {"alumbrado": "Alumbrado", "eventual": "Eventuales (fiestas)"}
     por_tipo: dict[str, float] = defaultdict(float)
     for f in filas_cups:
         por_tipo[nombres_tipo.get(f.tipo, "Edificios")] += f.consumo_mes_kwh
+    if not por_tipo.get("Alumbrado") and periodo_cups:
+        # Sin CUPS de alumbrado en Datadis: el del mismo mes medido por la
+        # telegestión (histórico real), para ver el peso del alumbrado.
+        hist_alum = await _historico(db, "alumbrado", "consumo_kwh")
+        org_alum = dict(zip([p for p, _ in hist_alum], hist_alum.origenes, strict=True))
+        if org_alum.get(periodo_cups, "ejemplo") != "ejemplo":
+            por_tipo["Alumbrado"] = dict(hist_alum)[periodo_cups]
     tipos = sorted(((n, v) for n, v in por_tipo.items() if v > 0), key=lambda kv: -kv[1])
     pal = ["navy", "blue", "teal", "violet", "gold", "sky"]
     top = sorted(
@@ -3613,7 +3621,11 @@ async def panel_energia(db: AsyncSession) -> PanelDireccion:
         BloquePanel(
             tipo="donut",
             titulo="¿Quién consume?",
-            subtitulo="Último mes por tipo de suministro",
+            subtitulo=(
+                f"{etiqueta_periodo(periodo_cups)} · kWh por tipo de suministro"
+                if periodo_cups
+                else "Último mes por tipo de suministro"
+            ),
             origen="real",
             ancho=4,
             alto=190,
@@ -4156,6 +4168,11 @@ def _es_historico(nombre: str | None) -> bool:
 
 
 def _marcar_vertical_demo(panel: PanelDireccion, vertical: str) -> None:
+    # Las cifras de la cabecera son el estado actual de la vertical: de demostración
+    # (las que salen del histórico conservan su etiqueta de ejemplo).
+    for c in panel.hero.chips:
+        if c.origen is None or c.origen in _A_DEMO:
+            c.origen = "demo"
     for k in panel.kpis:
         if k.origen in _A_DEMO and not _es_historico(k.etiqueta):
             k.origen = "demo"
