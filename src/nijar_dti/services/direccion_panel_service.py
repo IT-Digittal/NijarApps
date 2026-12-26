@@ -21,6 +21,7 @@ Reglas de la plataforma que se respetan aquí:
 
 from __future__ import annotations
 
+import calendar
 import math
 import statistics
 from collections import Counter, defaultdict
@@ -191,10 +192,9 @@ def etiqueta_periodo(periodo: str) -> str:
 
 
 def siguiente_periodo(periodo: str, n: int = 1) -> str:
-    y, m = int(periodo[:4]), int(periodo[5:7]) + n
-    while m > 12:
-        y, m = y + 1, m - 12
-    return f"{y:04d}-{m:02d}"
+    """Periodo ``n`` meses después (``n`` negativo: antes)."""
+    y, m = divmod(int(periodo[:4]) * 12 + int(periodo[5:7]) - 1 + n, 12)
+    return f"{y:04d}-{m + 1:02d}"
 
 
 def prever_mensual(
@@ -300,6 +300,24 @@ def serie_con_prevision(
             ),
         ]
     return etiquetas, series
+
+
+def proyeccion_mes_en_curso(
+    diario: Sequence[tuple[date, float, int]], hoy: date, minimo_dias: int = 7
+) -> tuple[float, int] | None:
+    """Consumo previsto del mes de ``hoy`` con sus días reales ya leídos.
+
+    Suma los días del mes con dato y completa los que faltan con la media de los
+    7 últimos días. Devuelve (kWh, días reales) o ``None`` con menos de
+    ``minimo_dias`` días del mes (entonces manda la previsión estacional).
+    """
+    del_mes = [(f, k) for f, k, *_ in diario if (f.year, f.month) == (hoy.year, hoy.month)]
+    if len(del_mes) < minimo_dias:
+        return None
+    ultimo = max(f for f, _ in del_mes)
+    dias_mes = calendar.monthrange(hoy.year, hoy.month)[1]
+    media = statistics.fmean(k for _, k in sorted(del_mes)[-7:])
+    return sum(k for _, k in del_mes) + media * (dias_mes - ultimo.day), len(del_mes)
 
 
 def comparativa_anual(
@@ -589,7 +607,6 @@ async def panel_resumen(db: AsyncSession) -> PanelDireccion:
     s = get_settings()
     r = await direccion_service.resumen_municipal(db)
     k = await direccion_service._kpis(db)
-    alum = k["alumbrado"]
 
     # Gasto eléctrico municipal mensual = facturación de edificios + alumbrado × precio
     hist_edif = await _historico(db, "energia", "coste_eur")
@@ -605,6 +622,27 @@ async def panel_resumen(db: AsyncSession) -> PanelDireccion:
         ],
     )
     gasto_mes = coste_ener[-1][1] if coste_ener else None
+    var_gasto = _yoy(coste_ener)
+    per_ultimo = coste_ener[-1][0] if coste_ener else None
+    if per_ultimo and org_alum.get(per_ultimo) == "welight":
+        # Los cuadros con telegestión crecen cada mes: el alumbrado se compara con
+        # los mismos cuadros del año anterior (como en su panel), no con el total.
+        per_previo = siguiente_periodo(per_ultimo, -12)
+        ia_alum = alumbrado_energia_service.interanual(
+            await alumbrado_energia_service.datos(db), per_ultimo
+        )
+        alum_ahora = kwh_alum.get(per_ultimo, 0.0) * s.precio_kwh_eur
+        var_gasto = (
+            delta_pct(
+                gasto_mes,
+                coste_edif[per_previo] + alum_ahora / (1 + ia_alum.var_pct / 100),
+            )
+            if ia_alum
+            and ia_alum.var_pct is not None
+            and per_previo in coste_edif
+            and _clase(org_edif[per_previo]) == _clase(org_edif[per_ultimo])
+            else None
+        )
 
     # afluencia: suma de la previsión de los próximos 7 días frente a los 7 últimos
     pred = await prediccion_service.prediccion_afluencia(db, "totem", horizonte_dias=7)
@@ -710,14 +748,15 @@ async def panel_resumen(db: AsyncSession) -> PanelDireccion:
         if z.latitud is not None and z.longitud is not None
     ]
 
-    # gasto energético por uso (suministros por tipo + alumbrado)
-    gasto_tipo: dict[str, float] = defaultdict(float)
-    for su in await _todas(db, SuministroEnergia):
-        gasto_tipo[(su.tipo or "otros").capitalize()] += float(su.coste_mes_eur)
-    gasto_tipo["Alumbrado público"] += (
-        kwh_alum[max(kwh_alum)] if kwh_alum else alum.consumo_mes_kwh
-    ) * s.precio_kwh_eur
-    orden_gasto = sorted(gasto_tipo.items(), key=lambda kv: -kv[1])
+    # Reparto del gasto del último mes cerrado: el mismo dato que el KPI «Gasto
+    # eléctrico del mes» (edificios de Datadis + alumbrado), no la tabla de
+    # suministros, que conserva los de demostración y el mes en curso a medias.
+    per_gasto = coste_ener[-1][0] if coste_ener else None
+    gasto_tipo: dict[str, float] = {}
+    if per_gasto:
+        gasto_tipo["Edificios municipales"] = coste_edif.get(per_gasto, 0.0)
+        gasto_tipo["Alumbrado público"] = kwh_alum.get(per_gasto, 0.0) * s.precio_kwh_eur
+    orden_gasto = sorted(((n, v) for n, v in gasto_tipo.items() if v > 0), key=lambda kv: -kv[1])
     paleta = ["navy", "blue", "teal", "violet", "gold", "sky", "coral"]
 
     eventos = await _eventos_proximos(db)
@@ -788,8 +827,12 @@ async def panel_resumen(db: AsyncSession) -> PanelDireccion:
         BloquePanel(
             tipo="donut",
             titulo="¿En qué se va el gasto eléctrico?",
-            subtitulo=f"{fmt_num(sum(gasto_tipo.values()))} € este mes · edificios y alumbrado",
-            origen="real",
+            subtitulo=(
+                f"{fmt_num(sum(gasto_tipo.values()))} € en "
+                f"{etiqueta_periodo(per_gasto) if per_gasto else 'el último mes'}"
+                " · edificios y alumbrado"
+            ),
+            origen=origen_serie(coste_ener),
             ancho=6,
             alto=230,
             etiquetas=[n for n, _ in orden_gasto],
@@ -873,7 +916,7 @@ async def panel_resumen(db: AsyncSession) -> PanelDireccion:
                 "Gasto eléctrico del mes",
                 fmt_num(gasto_mes),
                 unidad="€",
-                var=_yoy(coste_ener),
+                var=var_gasto,
                 origen=origen_serie(coste_ener),
                 bajar_bueno=True,
                 detalle="edificios + alumbrado · último mes cerrado",
@@ -1631,6 +1674,18 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
     cuadros_mes = (
         alumbrado_energia_service.cuadros_mes(energia, hist[-1][0]) if hist_welight else []
     )
+    # Con el consumo diario real del mes en curso, la previsión parte de él.
+    hoy_madrid = datetime.now(_MADRID).date()
+    proyeccion = (
+        proyeccion_mes_en_curso(energia.diario, hoy_madrid)
+        if hist_welight and hist and siguiente_periodo(hist[-1][0]) == f"{hoy_madrid:%Y-%m}"
+        else None
+    )
+    if proyeccion:
+        prev = [(proyeccion[0], proyeccion[0], proyeccion[0])]
+        for serie in series_c:
+            if serie.rol == "prevision":
+                serie.valores[hoy_madrid.month - 1] = round(proyeccion[0] / 1000, 1)
     zonas_kwh = alumbrado_energia_service.por_zona(cuadros_mes)
     suben = alumbrado_energia_service.subidas(cuadros_mes)
     n_cuadros_anio = {
@@ -1994,7 +2049,13 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
                 unidad="kWh" if prev else None,
                 var=delta_pct(prev[0][0], hist[-1][1]) if prev and hist else None,
                 bajar_bueno=True,
-                detalle="según estacionalidad" if prev else "con 15 meses de dato real",
+                detalle=(
+                    f"{proyeccion[1]} días reales + media de la última semana"
+                    if proyeccion
+                    else "según estacionalidad"
+                    if prev
+                    else "con 15 meses de dato real"
+                ),
                 origen="ejemplo" if origen_serie(hist) == "ejemplo" else "modelo",
                 icono="clock",
                 color="violet",
@@ -2272,7 +2333,16 @@ def componer_panel_residuos_sigeus(
     planta (Plantas → Entradas, ``kg_planta``); las pesadas en ruta son
     parciales y nunca se suman como total recogido.
     """
-    ultimo = dias[-1] if dias else None
+    # El último día leído puede no tener servicio (25/12, 1/1…): la cabecera y los
+    # KPIs muestran el último día con recogidas y lo avisan en el subtítulo.
+    leido = dias[-1] if dias else None
+    con_servicio = [d for d in dias if d.recogidas]
+    ultimo = con_servicio[-1] if con_servicio else leido
+    sin_servicio = (
+        [d.fecha for d in dias if not d.recogidas and ultimo and d.fecha > ultimo.fecha]
+        if leido is not ultimo
+        else []
+    )
     semana = list(dias[-7:])
     por_fr: Counter[str] = Counter()
     por_zona: Counter[str] = Counter()
@@ -2318,7 +2388,7 @@ def componer_panel_residuos_sigeus(
     etq_t, series_t = serie_con_prevision(ton, 24, 3)
 
     # Báscula de planta: días ya leídos de Plantas → Entradas
-    dias_planta = [d for d in dias if getattr(d, "kg_planta", None) is not None]
+    dias_planta = [d for d in dias if getattr(d, "kg_planta", None)]
     ultimo_planta = dias_planta[-1] if dias_planta else None
     kg_fr_planta: defaultdict[str, float] = defaultdict(float)
     for d in dias_planta[-7:]:
@@ -2593,7 +2663,12 @@ def componer_panel_residuos_sigeus(
                 if ultimo
                 else "Inventario real de siGEUS cargado; falta la primera recogida diaria"
             ),
-            f"{fmt_num(len(cont))} contenedores en servicio según el inventario de siGEUS. "
+            (
+                f"Sin recogidas el {', '.join(f'{f:%d/%m}' for f in sin_servicio)}. "
+                if sin_servicio
+                else ""
+            )
+            + f"{fmt_num(len(cont))} contenedores en servicio según el inventario de siGEUS. "
             + (
                 f"{fmt_num(con_sensor)} tienen sensor volumétrico, pero su % de llenado "
                 "aún no llega a siGEUS."
@@ -2691,7 +2766,12 @@ def componer_panel_residuos_sigeus(
                 origen=origen_serie(ton),
                 bajar_bueno=True,
                 detalle=(
-                    "pesadas en planta" if origen_serie(ton) == "real" else "histórico de ejemplo"
+                    (f"{etiqueta_periodo(ton[-1][0])} · " if ton else "")
+                    + (
+                        "pesadas en planta"
+                        if origen_serie(ton) == "real"
+                        else "histórico de ejemplo"
+                    )
                 ),
                 icono="trash",
                 serie=[v for _, v in ton],
@@ -3429,15 +3509,24 @@ async def panel_energia(db: AsyncSession) -> PanelDireccion:
     yoy = _yoy(consumo)
 
     etq_c, series_c, anio = comparativa_anual(consumo, escala=0.001)
-    from nijar_dti.services.energia_municipal_service import tipo_de
+    from nijar_dti.services import energia_municipal_service
 
+    # Reparto y ranking del último mes cerrado con los CUPS reales de Datadis (la
+    # tabla de suministros conserva los de demostración y un consumo_mes_kwh del
+    # mes en curso a la hora de la última carga: no sirven para comparar).
+    try:
+        filas_cups = (await energia_municipal_service.analizar(db)).filas
+    except Exception:  # noqa: BLE001 — sin Datadis, el panel sigue con el resto
+        filas_cups = []
     nombres_tipo = {"alumbrado": "Alumbrado", "eventual": "Eventuales (fiestas)"}
     por_tipo: dict[str, float] = defaultdict(float)
-    for su in sums:
-        por_tipo[nombres_tipo.get(tipo_de(su), "Edificios")] += float(su.consumo_mes_kwh)
-    tipos = sorted(por_tipo.items(), key=lambda kv: -kv[1])
+    for f in filas_cups:
+        por_tipo[nombres_tipo.get(f.tipo, "Edificios")] += f.consumo_mes_kwh
+    tipos = sorted(((n, v) for n, v in por_tipo.items() if v > 0), key=lambda kv: -kv[1])
     pal = ["navy", "blue", "teal", "violet", "gold", "sky"]
-    top = sorted(sums, key=lambda x: -float(x.consumo_mes_kwh))[:6]
+    top = sorted(
+        (f for f in filas_cups if f.tipo != "alumbrado"), key=lambda f: -f.consumo_mes_kwh
+    )[:6]
 
     # curva horaria media (Datadis privado) y potencia sobredimensionada
     hace30 = datetime.now(UTC) - timedelta(days=30)
@@ -3555,9 +3644,9 @@ async def panel_energia(db: AsyncSession) -> PanelDireccion:
             ancho=6,
             items=[
                 {
-                    "nombre": x.edificio,
-                    "valor": round(float(x.consumo_mes_kwh)),
-                    "texto": f"{fmt_num(x.consumo_mes_kwh)} · {fmt_num(x.coste_mes_eur)} €",
+                    "nombre": x.direccion,
+                    "valor": round(x.consumo_mes_kwh),
+                    "texto": f"{fmt_num(x.consumo_mes_kwh)} kWh · {fmt_num(x.coste_mes_eur)} €",
                     "color": "navy" if i < 3 else "sky",
                 }
                 for i, x in enumerate(top)
@@ -3642,7 +3731,10 @@ async def panel_energia(db: AsyncSession) -> PanelDireccion:
             [
                 (f"{fmt_num(consumo_mes)} kWh", f"Consumo · {mes_txt}"),
                 (f"{fmt_num(coste_mes)} €", f"Coste · {mes_txt}"),
-                (f"{fmt_num(o.coste_medio_kwh, 3)} €", "Por kWh"),
+                (
+                    f"{fmt_num(coste_mes / consumo_mes if consumo_mes else s.precio_kwh_eur, 3)} €",
+                    "Por kWh",
+                ),
                 (f"{fmt_num(co2_t, 1)} t", "CO₂ del mes"),
             ],
             AnilloHero(

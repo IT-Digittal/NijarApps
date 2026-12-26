@@ -76,3 +76,14 @@ class TestSerieConOrigen:
         etq, series = dp.serie_con_prevision(mixta, 24, 3)
         assert [s.rol for s in series] == ["dato"]  # sin previsión inventada
         assert len(etq) == 24
+
+
+def test_valores_ejemplo_continua_la_serie_con_su_tendencia() -> None:
+    serie = {"2025-07": 100.0, "2025-08": 200.0, "2026-06": 50.0}
+    nuevos = mh.valores_ejemplo(serie, ["2026-07", "2026-08", "2026-09"], "m³", -0.1)
+    # mismo mes del año anterior × (1 + tendencia); sin referencia, no se inventa
+    assert nuevos == {"2026-07": 90.0, "2026-08": 180.0}
+
+
+def test_valores_ejemplo_redondea_los_recuentos() -> None:
+    assert mh.valores_ejemplo({"2025-07": 43.0}, ["2026-07"], "nº", -0.06) == {"2026-07": 40.0}

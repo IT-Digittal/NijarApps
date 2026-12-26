@@ -289,3 +289,26 @@ class TestEtiquetadoDemo:
     def test_eventos_demo_identificables(self):
         urns = dp.urns_eventos_demo()
         assert urns and all(u.startswith("urn:ngsi-ld:EventoTuristico:") for u in urns)
+
+
+class TestMesEnCurso:
+    def test_siguiente_periodo_hacia_atras(self) -> None:
+        assert dp.siguiente_periodo("2026-11", -12) == "2025-11"
+        assert dp.siguiente_periodo("2026-01", -1) == "2025-12"
+        assert dp.siguiente_periodo("2026-12", 1) == "2027-01"
+
+    def test_proyeccion_con_dias_reales(self) -> None:
+        from datetime import date
+
+        diario = [(date(2026, 11, 30), 9999.0, 170)] + [
+            (date(2026, 12, d), 6000.0, 173) for d in range(1, 26)
+        ]
+        kwh, dias = dp.proyeccion_mes_en_curso(diario, date(2026, 12, 26))
+        assert dias == 25
+        assert kwh == 6000.0 * 31  # 25 días reales + 6 con la media de la semana
+
+    def test_sin_dias_suficientes_manda_la_estacionalidad(self) -> None:
+        from datetime import date
+
+        diario = [(date(2026, 12, d), 6000.0, 173) for d in range(1, 4)]
+        assert dp.proyeccion_mes_en_curso(diario, date(2026, 12, 4)) is None

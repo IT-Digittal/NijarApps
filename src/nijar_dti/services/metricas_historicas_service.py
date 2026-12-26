@@ -314,6 +314,74 @@ async def estado(db: AsyncSession) -> dict[str, Any]:
     return salida
 
 
+# ------------------------------------------------- histórico de ejemplo -----
+def valores_ejemplo(
+    serie: dict[str, float], periodos: list[str], unidad: str, tendencia: float
+) -> dict[str, float]:
+    """Continúa una serie de ejemplo: cada mes = mismo mes del año anterior × tendencia.
+
+    Es la misma regla con la que el seed genera los 2 años de ejemplo, así que la
+    estacionalidad y la variación interanual de la serie no cambian.
+    """
+    conocida = dict(serie)
+    nuevos: dict[str, float] = {}
+    for p in periodos:
+        hace_un_anio = f"{int(p[:4]) - 1:04d}{p[4:]}"
+        base = conocida.get(hace_un_anio)
+        if base is None:
+            continue
+        valor = base * (1.0 + tendencia)
+        valor = float(round(valor)) if unidad == "nº" else round(valor, 2)
+        conocida[p] = nuevos[p] = valor
+    return nuevos
+
+
+async def extender_ejemplo(db: AsyncSession, hasta: str) -> list[ValorCapturado]:
+    """Alarga hasta ``hasta`` las series que aún son solo de ejemplo (agua, movilidad…).
+
+    El seed crea 24 meses hasta el día de la instalación; sin esto la serie se
+    queda parada y el panel prevé meses ya pasados como «mes en curso». Solo se
+    tocan los indicadores cuyo último punto es de ejemplo (nunca tuvieron dato
+    real) y solo se añaden meses que no existen, siempre con ``origen="ejemplo"``.
+    """
+    from nijar_dti.data.seeds.historico_verticales import INDICADORES
+
+    nuevos_valores: list[ValorCapturado] = []
+    for vertical, indicador, _n, unidad, _b, _e, tendencia, _s in INDICADORES:
+        filas = (
+            await db.execute(
+                select(MetricaHistorica.periodo, MetricaHistorica.valor, MetricaHistorica.origen)
+                .where(
+                    MetricaHistorica.vertical == vertical,
+                    MetricaHistorica.indicador == indicador,
+                )
+                .order_by(MetricaHistorica.periodo)
+            )
+        ).all()
+        if not filas or es_real(filas[-1][2]) or filas[-1][0] >= hasta:
+            continue
+        serie = {str(p): float(v) for p, v, _o in filas}
+        pendientes = periodos_entre(filas[-1][0], hasta)[1:]
+        for periodo, valor in valores_ejemplo(serie, pendientes, unidad, tendencia).items():
+            await db.execute(
+                insert(MetricaHistorica)
+                .values(
+                    id=uuid4(),
+                    vertical=vertical,
+                    indicador=indicador,
+                    periodo=periodo,
+                    valor=valor,
+                    unidad=unidad,
+                    origen="ejemplo",
+                )
+                .on_conflict_do_nothing(index_elements=["vertical", "indicador", "periodo"])
+            )
+            nuevos_valores.append(
+                ValorCapturado(vertical, indicador, periodo, valor, unidad, "ejemplo")
+            )
+    return nuevos_valores
+
+
 # ------------------------------------------------------------ tarea diaria ---
 def _segundos_hasta(hora: int, ahora: datetime | None = None) -> float:
     ahora = ahora or datetime.now(MADRID)
@@ -345,6 +413,7 @@ async def captura_mensual_loop(hora: int) -> None:
                     continue
                 periodo = periodo_anterior(datetime.now(MADRID).date())
                 valores = await capturar_mes(db, periodo)
+                valores += await extender_ejemplo(db, periodo)
                 await db.commit()
             logger.info(
                 "Captura mensual de métricas",
