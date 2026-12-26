@@ -129,7 +129,7 @@ Con `alumbrado_energia_diaria` cargada (bucle diario + `--rellenar`), `services/
 
 - **Interanual con cuadros comunes**: el número de cuadros con dato crece (≈145 en 2025, ≈170 en 2026), así que la variación frente al año anterior (Vista de Gobierno, KPIs interanuales) suma solo los cuadros con el mes completo en los dos años.
 - **Vista de Gobierno → Alumbrado**: consumo y coste del último mes, comparativa anual y previsión con dato real, «Consumo por núcleo», «Cuadros que más suben frente al año anterior» (≥ 25 % y ≥ 300 kWh más) y «Consumo diario del alumbrado» (30 días). La portada usa el mismo histórico para el gasto eléctrico municipal.
-- **Vertical Alumbrado → Consumo energético** (`assets/alumbrado-energia.js`, `GET /verticales/alumbrado/energia` y `/energia/cuadros.csv`): meses, días, curva horaria, núcleos y tabla por cuadro con su interanual. El «Consumo mensual» del resumen del vertical y `AlumbradoOverview.consumo_mes_kwh` (`consumo_fuente="welight"`) pasan a ser el último mes completo real.
+- **Vertical Alumbrado → Consumo energético** (`assets/alumbrado-real.js`, `GET /verticales/alumbrado/energia` y `/energia/cuadros.csv`): meses, días, curva horaria, núcleos y tabla por cuadro con su interanual. El «Consumo mensual» del resumen del vertical y `AlumbradoOverview.consumo_mes_kwh` (`consumo_fuente="welight"`) pasan a ser el último mes completo real.
 - **Recomendaciones de Dirección** (área «Alumbrado público»): cuadros con subida interanual y subida general ≥ 10 % con los cuadros comunes.
 
 ## Pendiente con SOL-X

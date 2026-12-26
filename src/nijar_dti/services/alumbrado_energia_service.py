@@ -412,7 +412,10 @@ async def resumen(db: AsyncSession) -> AlumbradoEnergia:
     from nijar_dti.config import get_settings
     from nijar_dti.services import alumbrado_welight_service
 
-    salida = componer_resumen(await datos(db), get_settings().precio_kwh_eur)
+    ajustes = get_settings()
+    salida = componer_resumen(await datos(db), ajustes.precio_kwh_eur)
+    salida.factor_co2_kg_kwh = ajustes.factor_co2_kwh_kg
+    salida.factor_vsap = ajustes.baseline_consumo_vsap_factor
     if salida.hay_datos:
         curva = await alumbrado_welight_service.consumo_ultimo_dia(db)
         if curva is not None:
