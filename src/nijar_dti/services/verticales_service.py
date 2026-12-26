@@ -87,6 +87,14 @@ async def alumbrado_overview(db: AsyncSession) -> AlumbradoOverview:
         cuadros_alerta = len(estados) - cuadros_online
     circuitos = sum(c.circuitos for c in cuadros)
     incidencias = sum(1 for c in cuadros if c.alarmas) + averia + sincom
+    # Consumo real del último mes completo de la telegestión WeLight, si lo hay
+    from nijar_dti.services import alumbrado_energia_service
+
+    mes_real = alumbrado_energia_service.ultimo_mes_completo(
+        await alumbrado_energia_service.datos(db)
+    )
+    if mes_real is not None:
+        consumo = mes_real.kwh
 
     return AlumbradoOverview(
         total_luminarias=total,
@@ -114,6 +122,9 @@ async def alumbrado_overview(db: AsyncSession) -> AlumbradoOverview:
         cuadros_telegestion=tele.cuadros if tele.activa else 0,
         cuadros_sin_comunicacion=tele.sin_comunicacion if tele.activa else 0,
         alarmas_cuadros=tele.alarmas if tele.activa else 0,
+        consumo_fuente="welight" if mes_real else "inventario",
+        consumo_periodo=mes_real.periodo if mes_real else None,
+        consumo_cuadros=mes_real.cuadros if mes_real else 0,
     )
 
 

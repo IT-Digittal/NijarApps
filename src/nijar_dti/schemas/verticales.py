@@ -99,6 +99,76 @@ class AlumbradoOverview(BaseModel):
     cuadros_telegestion: int = 0
     cuadros_sin_comunicacion: int = 0
     alarmas_cuadros: int = 0
+    # Origen de consumo_mes_kwh: "welight" = kWh reales del último mes completo de
+    # la telegestión (consumo_periodo, AAAA-MM); "inventario" = estimado por potencia
+    consumo_fuente: str = "inventario"
+    consumo_periodo: str | None = None
+    consumo_cuadros: int = 0
+
+
+class MesConsumoAlumbrado(BaseModel):
+    periodo: str
+    kwh: float
+    cuadros: int
+    completo: bool
+
+
+class InteranualAlumbrado(BaseModel):
+    periodo: str
+    anterior: str
+    kwh: float
+    kwh_anterior: float
+    cuadros: int
+    var_pct: float | None = None
+
+
+class DiaConsumoAlumbrado(BaseModel):
+    fecha: date
+    kwh: float
+    cuadros: int
+
+
+class ZonaConsumoAlumbrado(BaseModel):
+    zona: str
+    kwh: float
+    cuadros: int
+    coste_eur: float
+
+
+class CuadroConsumoAlumbrado(BaseModel):
+    codigo: str
+    nombre: str
+    zona: str
+    kwh: float
+    dias: int
+    coste_eur: float
+    kwh_anterior: float | None = None
+    var_pct: float | None = None
+    horas_encendido: float | None = None
+
+
+class AlumbradoEnergia(BaseModel):
+    """Consumo real del alumbrado desde la telegestión WeLight (kWh por cuadro y día)."""
+
+    hay_datos: bool
+    fuente: str = "welight"
+    precio_kwh_eur: float
+    ultimo_dia: date | None = None
+    ultimo_mes: MesConsumoAlumbrado | None = None
+    coste_ultimo_mes_eur: float | None = None
+    interanual: InteranualAlumbrado | None = None
+    mes_en_curso: MesConsumoAlumbrado | None = None
+    dias_mes_en_curso: int = 0
+    proyeccion_mes_kwh: float | None = None  # kWh del mes en curso al ritmo actual
+    anio: int | None = None
+    acumulado_anio_kwh: float | None = None
+    meses: list[MesConsumoAlumbrado] = []
+    diario: list[DiaConsumoAlumbrado] = []
+    por_zona: list[ZonaConsumoAlumbrado] = []
+    cuadros: list[CuadroConsumoAlumbrado] = []
+    subidas: list[str] = []  # códigos de cuadro con subida interanual a revisar
+    horas_ultimo_dia: list[float] = []
+    fecha_curva: date | None = None
 
 
 # ---------------------------------------------------------------------- AGUA

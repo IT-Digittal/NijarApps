@@ -8,8 +8,9 @@ Uso (en producción, dentro del contenedor de la API):
     python -m nijar_dti.workers.captura_metricas --estado              # qué es real y qué ejemplo
     python -m nijar_dti.workers.captura_metricas --dry-run             # calcula sin guardar
 
-Solo se guardan meses completos de fuentes reales (hoy, la curva horaria de
-Datadis); el resto del histórico sigue marcado como «ejemplo».
+Solo se guardan meses completos de fuentes reales (la curva horaria de Datadis,
+la báscula de planta de siGEUS y el consumo diario de los cuadros de WeLight);
+el resto del histórico sigue marcado como «ejemplo».
 """
 
 from __future__ import annotations

@@ -65,6 +65,7 @@ from nijar_dti.schemas.direccion import (
     SerieGrafico,
 )
 from nijar_dti.services import (
+    alumbrado_energia_service,
     alumbrado_welight_service,
     consumo_ia_service,
     dashboards_service,
@@ -1451,6 +1452,120 @@ def _bloque_curva_telegestion(c: Any, tele: str) -> BloquePanel:
     )
 
 
+def _pie_comparativa_alumbrado(
+    hist: SerieHist,
+    hist_welight: bool,
+    n_cuadros: dict[str, int],
+    ia: Any,
+    tele: str,
+) -> str | None:
+    if not hist_welight:
+        return con_nota("Histórico mensual de la plataforma · previsión estacional", hist)
+    ultimo = hist[-1][0]
+    previo = f"{int(ultimo[:4]) - 1:04d}-{ultimo[5:7]}"
+    pie = f"Telegestión {tele}: suma de los kWh diarios de cada cuadro · previsión estacional"
+    if previo in n_cuadros and ultimo in n_cuadros and n_cuadros[previo] != n_cuadros[ultimo]:
+        pie += (
+            f" · los cuadros con dato pasan de {n_cuadros[previo]} a {n_cuadros[ultimo]}"
+            f" ({etiqueta_periodo(previo)} → {etiqueta_periodo(ultimo)})"
+        )
+        if ia:
+            pie += f"; el interanual compara solo los {ia.cuadros} cuadros comunes"
+    return con_nota(pie, hist)
+
+
+def _bloques_consumo_welight(
+    cuadros_mes: list[Any],
+    zonas_kwh: list[tuple[str, float, int]],
+    suben: list[Any],
+    energia: Any,
+    periodo: str,
+    precio: float,
+    tele: str,
+) -> list[BloquePanel]:
+    """Consumo real del último mes por núcleo, subidas por cuadro y últimos 30 días."""
+    mes = etiqueta_periodo(periodo)
+    total = sum(c.kwh for c in cuadros_mes) or 1.0
+    top_z = zonas_kwh[:10]
+    bloques = [
+        BloquePanel(
+            tipo="barras_h",
+            titulo="Consumo por núcleo",
+            subtitulo=f"{mes} · MWh y coste estimado · {len(zonas_kwh)} núcleos",
+            origen="real",
+            ancho=6,
+            alto=300,
+            etiquetas=[z for z, _, _ in top_z],
+            series=[
+                SerieGrafico(
+                    nombre="MWh", valores=[round(k / 1000, 2) for _, k, _ in top_z], color="gold"
+                )
+            ],
+            unidad="MWh",
+            decimales=1,
+            pie=f"Telegestión {tele} · "
+            + " · ".join(
+                f"{z}: {fmt_num(100 * k / total)} % ({fmt_num(k * precio)} €)"
+                for z, k, _ in top_z[:3]
+            ),
+        ),
+        BloquePanel(
+            tipo="ranking",
+            titulo="Cuadros que más suben frente al año anterior",
+            subtitulo=(
+                f"{mes} · {len(suben)} cuadro{'s' if len(suben) != 1 else ''} con más de un "
+                f"{fmt_num(alumbrado_energia_service.UMBRAL_SUBIDA_PCT)} % de subida"
+            ),
+            origen="real",
+            ancho=6,
+            items=[
+                {
+                    "nombre": f"{c.codigo} · {c.nombre}",
+                    "valor": round(c.kwh - (c.kwh_anterior or 0)),
+                    "texto": f"+{fmt_num(c.var_pct)} % · {fmt_num(c.kwh)} kWh "
+                    f"(antes {fmt_num(c.kwh_anterior)})",
+                    "color": "coral" if i < 3 else "gold",
+                }
+                for i, c in enumerate(suben[:6])
+            ],
+            pie="Mismo mes del año anterior, cuadro a cuadro: revisar horario, regulación "
+            "o luminarias añadidas",
+        )
+        if suben
+        else pendiente(
+            "Cuadros que más suben frente al año anterior",
+            f"{mes}: ningún cuadro consume más de un "
+            f"{fmt_num(alumbrado_energia_service.UMBRAL_SUBIDA_PCT)} % que en el mismo mes "
+            "del año anterior.",
+            6,
+        ),
+    ]
+    if energia.diario:
+        bloques.append(
+            BloquePanel(
+                tipo="linea",
+                titulo="Consumo diario del alumbrado",
+                subtitulo=(
+                    f"Últimos {len(energia.diario)} días · kWh al día · "
+                    f"{energia.diario[-1][2]} cuadros el {energia.diario[-1][0]:%d/%m}"
+                ),
+                origen="real",
+                ancho=12,
+                alto=220,
+                etiquetas=[f"{f:%d/%m}" for f, _, _ in energia.diario],
+                series=[
+                    SerieGrafico(
+                        nombre="kWh", valores=[k for _, k, _ in energia.diario], color="gold"
+                    )
+                ],
+                unidad="kWh",
+                pie=f"Telegestión {tele} · sube con las noches más largas; un salto aislado "
+                "suele ser un cuadro encendido de día",
+            )
+        )
+    return bloques
+
+
 async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
     s = get_settings()
     k = await direccion_service._kpis(db)
@@ -1506,6 +1621,22 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
     cuadros_alarma = [c for c in cuadros if c.alarmas or c.estado != "operativo"]
     yoy = _yoy(hist)
 
+    # Consumo real por cuadro de la telegestión WeLight (histórico desde 2025)
+    energia = await alumbrado_energia_service.datos(db)
+    hist_welight = bool(hist.origenes) and hist.origenes[-1] == "welight"
+    ia_comun = alumbrado_energia_service.interanual(energia, hist[-1][0]) if hist_welight else None
+    if hist_welight:
+        # El nº de cuadros con telegestión crece: interanual solo con los cuadros comunes
+        yoy = ia_comun.var_pct if ia_comun else None
+    cuadros_mes = (
+        alumbrado_energia_service.cuadros_mes(energia, hist[-1][0]) if hist_welight else []
+    )
+    zonas_kwh = alumbrado_energia_service.por_zona(cuadros_mes)
+    suben = alumbrado_energia_service.subidas(cuadros_mes)
+    n_cuadros_anio = {
+        m.periodo: m.cuadros for m in alumbrado_energia_service.meses(energia) if hist_welight
+    }
+
     tele = _telegestion(cuadros)
     # Telegestión por cuadro sincronizada (WeLight): comunicaciones, alarmas y curva reales
     tele_cuadro = real_sin_tele and o.telegestion_cuadros
@@ -1513,6 +1644,9 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
     consumo_dia = await alumbrado_welight_service.consumo_ultimo_dia(db) if tele_cuadro else None
     avisos_tele = await alumbrado_welight_service.alarmas_recientes(db) if tele_cuadro else []
     facturacion = await alumbrado_welight_service.resumen_facturacion(db) if real_sin_tele else None
+    fuentes_datadis: list[tuple[str, OrigenDato]] = (
+        [] if hist_welight else [("Datadis privado (curvas por cuadro)", "integrar")]
+    )
     fuentes_facturacion: list[tuple[str, OrigenDato]] = (
         [(f"Facturación {tele} por cuadro", "real")] if facturacion else []
     )
@@ -1557,7 +1691,7 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
             series=series_c,
             unidad="MWh",
             decimales=1,
-            pie=con_nota("Histórico mensual de la plataforma · previsión estacional", hist),
+            pie=_pie_comparativa_alumbrado(hist, hist_welight, n_cuadros_anio, ia_comun, tele),
         ),
         BloquePanel(
             tipo="donut",
@@ -1639,6 +1773,13 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
         else pendiente(
             "Luminarias con problemas", "No hay luminarias en avería ni sin comunicación.", 6
         ),
+        *(
+            _bloques_consumo_welight(
+                cuadros_mes, zonas_kwh, suben, energia, hist[-1][0], s.precio_kwh_eur, tele
+            )
+            if cuadros_mes
+            else []
+        ),
         _bloque_alarmas_telegestion(avisos_tele, o, tele)
         if tele_cuadro
         else pendiente(
@@ -1689,7 +1830,13 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
                     else "Inventario de luminarias y cuadros",
                     "real",
                 ),
-                ("Histórico mensual de consumo", "real"),
+                (
+                    f"Consumo diario por cuadro (telegestión {tele}, desde "
+                    f"{etiqueta_periodo(alumbrado_energia_service.meses(energia)[0].periodo)})"
+                    if hist_welight
+                    else "Histórico mensual de consumo",
+                    "real",
+                ),
                 ("Precio del kWh y factor VSAP", "estimado"),
                 ("Previsión estacional", "modelo"),
                 (
@@ -1698,7 +1845,7 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
                     else "Telegestión punto a punto",
                     "real" if tele_cuadro else "integrar",
                 ),
-                ("Datadis privado (curvas por cuadro)", "integrar"),
+                *fuentes_datadis,
                 *fuentes_facturacion,
             ]
         ),
@@ -1765,7 +1912,8 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
                 var=yoy,
                 origen=origen_serie(hist),
                 bajar_bueno=True,
-                detalle=f"{etiqueta_periodo(hist[-1][0]) if hist else ''} · vs año anterior",
+                detalle=f"{etiqueta_periodo(hist[-1][0]) if hist else ''} · vs año anterior"
+                + (f" (mismos {ia_comun.cuadros} cuadros)" if ia_comun else ""),
                 icono="euro",
                 serie=[v * s.precio_kwh_eur for _, v in hist],
             ),
@@ -1776,7 +1924,9 @@ async def panel_alumbrado(db: AsyncSession) -> PanelDireccion:
                 var=yoy,
                 origen=origen_serie(hist),
                 bajar_bueno=True,
-                detalle="red de alumbrado",
+                detalle=f"{len(cuadros_mes)} cuadros con telegestión {tele}"
+                if cuadros_mes
+                else "red de alumbrado",
                 icono="bolt",
                 color="gold",
                 serie=[v for _, v in hist],

@@ -473,21 +473,36 @@ async def _interanual_verticales(db: AsyncSession) -> list[KpiInteranual]:
         if len(pts) <= 12:
             continue
         actual, anterior = pts[-1], pts[-13]  # mismo mes del año anterior
-        if not anterior.valor:
+        if (actual.origen == "ejemplo") != (anterior.origen == "ejemplo"):
+            continue  # nunca se compara histórico de ejemplo con dato real
+        fuente = "plataforma"
+        valor, valor_anterior = float(actual.valor), float(anterior.valor)
+        if (vertical, indicador) == ("alumbrado", "consumo_kwh") and actual.origen == "welight":
+            # El nº de cuadros con telegestión crece: se comparan solo los comunes
+            from nijar_dti.services import alumbrado_energia_service as energia_alumbrado
+
+            ia = energia_alumbrado.interanual(
+                await energia_alumbrado.datos(db), str(actual.periodo)
+            )
+            if ia is None:
+                continue
+            valor, valor_anterior = ia.kwh, ia.kwh_anterior
+            fuente = f"WeLight · mismos {ia.cuadros} cuadros"
+        if not valor_anterior:
             continue
-        var = round((actual.valor - anterior.valor) / anterior.valor * 100, 1)
+        var = round((valor - valor_anterior) / valor_anterior * 100, 1)
         tendencia = "sube" if var > 0.5 else ("baja" if var < -0.5 else "estable")
         nombre, unidad, sentido = meta.get((vertical, indicador), (indicador, None, "neutro"))
         kpis.append(
             KpiInteranual(
                 clave=indicador,
                 nombre=nombre,
-                fuente="plataforma",
+                fuente=fuente,
                 vertical=vertical,
                 periodo=actual.periodo,
                 periodo_anterior=anterior.periodo,
-                valor=float(actual.valor),
-                valor_anterior=float(anterior.valor),
+                valor=valor,
+                valor_anterior=valor_anterior,
                 variacion_pct=var,
                 unidad=actual.unidad or unidad,
                 tendencia=tendencia,
