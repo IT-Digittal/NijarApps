@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from nijar_dti.config import get_settings
 from nijar_dti.models.alumbrado import SIN_TELEMETRIA, CuadroMando, Luminaria, ZonaAlumbrado
 from nijar_dti.models.verticales import (
     CamaraCCTV,
@@ -72,6 +73,16 @@ async def alumbrado_overview(db: AsyncSession) -> AlumbradoOverview:
     sincom = sum(1 for x in lums if x.estado == "sin_comunicacion")
     consumo = float(sum(float(x.consumo_mes_kwh or 0) for x in lums))
     potencia = round(sum(x.potencia_w for x in lums) / 1000, 1)
+    kw_tec = {"led": 0.0, "vsap": 0.0, "solar": 0.0}
+    for x in lums:
+        clave = x.tecnologia if x.tecnologia in kw_tec else "otras"
+        kw_tec[clave] = kw_tec.get(clave, 0.0) + x.potencia_w / 1000
+    # Ahorro del LED frente a un parque equivalente de VSAP (por potencia instalada):
+    # cada kW LED consumiría «factor» kW en VSAP. Las solares no consumen de la red.
+    f = get_settings().baseline_consumo_vsap_factor
+    red_kw = potencia - kw_tec["solar"]
+    equivalente_vsap = red_kw + kw_tec["led"] * (f - 1)
+    ahorro_pct = _pct(kw_tec["led"] * (f - 1), equivalente_vsap) if equivalente_vsap else 0.0
 
     fuente = next(
         (c.metadatos.get("fuente") for c in cuadros if isinstance(c.metadatos, dict)), None
@@ -112,7 +123,11 @@ async def alumbrado_overview(db: AsyncSession) -> AlumbradoOverview:
         circuitos_total=circuitos,
         potencia_instalada_kw=potencia,
         consumo_mes_kwh=round(consumo, 1),
-        ahorro_energetico_pct=31.0,
+        ahorro_energetico_pct=ahorro_pct,
+        potencia_led_kw=round(kw_tec["led"], 1),
+        potencia_vsap_kw=round(kw_tec["vsap"], 1),
+        potencia_solar_kw=round(kw_tec["solar"], 1),
+        potencia_otras_kw=round(kw_tec.get("otras", 0.0), 1),
         incidencias_abiertas=incidencias,
         zonas=[ZonaAlumbradoOut.model_validate(z) for z in zonas],
         otras=total - led - vsap - solar,

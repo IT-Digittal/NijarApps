@@ -104,6 +104,11 @@ class AlumbradoOverview(BaseModel):
     consumo_fuente: str = "inventario"
     consumo_periodo: str | None = None
     consumo_cuadros: int = 0
+    # Potencia instalada por tecnología (kW) del inventario
+    potencia_led_kw: float = 0.0
+    potencia_vsap_kw: float = 0.0
+    potencia_solar_kw: float = 0.0
+    potencia_otras_kw: float = 0.0
 
 
 class MesConsumoAlumbrado(BaseModel):
@@ -153,6 +158,8 @@ class AlumbradoEnergia(BaseModel):
     hay_datos: bool
     fuente: str = "welight"
     precio_kwh_eur: float
+    factor_co2_kg_kwh: float = 0.0  # emisiones de la red eléctrica (config)
+    factor_vsap: float = 1.0  # cuánto más consumiría un parque VSAP equivalente (config)
     ultimo_dia: date | None = None
     ultimo_mes: MesConsumoAlumbrado | None = None
     coste_ultimo_mes_eur: float | None = None
