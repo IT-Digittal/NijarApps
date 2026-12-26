@@ -95,7 +95,8 @@ Con la telegestión activa:
 docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight            # comunicaciones + energía
 docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --json
 
-# Histórico de consumo desde el contador Ene (1 llamada por cuadro y semana; tope --max-llamadas)
+# Histórico de consumo desde el contador Ene (1 llamada por cuadro y tramo de 6 días: /metrics/
+# admite como mucho 1 semana por consulta; un cuadro que falla se salta y sale en «errores»)
 docker exec nijar-dti-api python -m nijar_dti.workers.sincronizar_welight --rellenar 2026-01-01:2026-01-31 --cuadro CM-150
 
 # Activar: en infra/ovh/.env WELIGHT_SINCRONIZAR=true y reiniciar la API; el bucle arranca solo.
