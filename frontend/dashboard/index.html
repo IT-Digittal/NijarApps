@@ -1113,8 +1113,8 @@ RENDER.resumen=function(el){
    k("Circuitos",K.circuitos,"2 con consumo anómalo","ic-violet","circuit","UI.go('circuitos')")+
    k("Zonas",K.zonas,"Níjar, S. José, Campohermoso…","ic-blue","map","UI.go('mapa')")+
    k("Potencia instalada",fmt(K.kwInst)+" <small>kW</small>","LED 91,4 · VSAP 46,8 · solar 3,8","ic-teal","bolt","UI.go('inventario')")+
-   k("Consumo mensual",fmt(K.kwhMonth)+" <small>kWh</small>","−8,2% vs mismo mes 2025","ic-teal","chart","UI.go('energia')")+
-   k("Coste mensual estimado",eur(K.costMonth),"0,145 €/kWh medio","ic-gold","euro","UI.go('costes')")+
+   k("Consumo mensual",fmt(K.kwhMonth)+" <small>kWh</small>",K.kwhNota||"−8,2% vs mismo mes 2025","ic-teal","chart","UI.go('energia')")+
+   k("Coste mensual estimado",eur(K.costMonth),K.costNota||"0,145 €/kWh medio","ic-gold","euro","UI.go('costes')")+
    k("Ahorro energético",K.saving+" <small>%</small>",fmt(K.co2)+" t CO₂ evitadas/año","ic-ok","leaf","UI.go('sostenibilidad')")+
    k("Incidencias · SLA",K.incOpen+" <small>abiertas</small>","SLA mensual "+K.sla+"% · 3 en riesgo","ic-coral","wrench","UI.go('incidencias')")+
   '</div>';
@@ -3846,6 +3846,7 @@ X.renderHome();
 <!-- Verticales Smart City alimentadas por /api/v1/verticales -->
 <script type="module" src="./assets/verticales-live.js?v=6"></script>
 <script type="module" src="./assets/energia-municipal.js?v=3"></script>
+<script type="module" src="./assets/alumbrado-energia.js?v=1"></script>
 <script type="module" src="./assets/registros-verticales.js?v=1"></script>
 <script type="module" src="./assets/normativa.js?v=2"></script>
 <!-- Alertas, visitantes, integraciones e informes con datos reales -->

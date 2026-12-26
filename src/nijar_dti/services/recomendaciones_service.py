@@ -242,6 +242,13 @@ async def generar(db: AsyncSession) -> list[RecomendacionIA]:
         recs.extend(_con_clave(await energia_municipal_service.recomendaciones_direccion(db)))
     except Exception as exc:  # noqa: BLE001 — sin datos de energía no se frena el resto
         log.warning("Recomendaciones de energía no disponibles: %s", exc)
+    # Alumbrado: cuadros que consumen más que hace un año (telegestión WeLight)
+    try:
+        from nijar_dti.services import alumbrado_energia_service
+
+        recs.extend(_con_clave(await alumbrado_energia_service.recomendaciones_direccion(db)))
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Recomendaciones de consumo del alumbrado no disponibles: %s", exc)
     await _merge_estados(db, recs)
     recs.sort(key=lambda r: _ORDEN.get(r.prioridad, 9))
     return recs

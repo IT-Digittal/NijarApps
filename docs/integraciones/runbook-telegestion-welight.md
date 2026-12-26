@@ -115,6 +115,23 @@ La especificación no detalla las unidades ni el formato de las marcas de tiempo
 
 `--eventos` también existe, pero consume la ventana de alarmas: con el bucle en marcha no se usa.
 
+## Consumo real en los paneles
+
+Con `alumbrado_energia_diaria` cargada (bucle diario + `--rellenar`), `services/alumbrado_energia_service.py` alimenta:
+
+- **Histórico mensual** (`metricas_historicas`, `alumbrado.consumo_kwh`, `origen="welight"`): el capturador `alumbrado` usa WeLight antes que Datadis en cada mes con todos sus días (margen de 2). La captura diaria guarda el último mes cerrado; tras un relleno del histórico hay que pasarlo a mano:
+
+  ```bash
+  docker exec nijar-dti-api python -m nijar_dti.workers.captura_metricas --desde 2025-01 --dry-run
+  docker exec nijar-dti-api python -m nijar_dti.workers.captura_metricas --desde 2025-01
+  docker exec nijar-dti-api python -m nijar_dti.workers.captura_metricas --estado
+  ```
+
+- **Interanual con cuadros comunes**: el número de cuadros con dato crece (≈145 en 2025, ≈170 en 2026), así que la variación frente al año anterior (Vista de Gobierno, KPIs interanuales) suma solo los cuadros con el mes completo en los dos años.
+- **Vista de Gobierno → Alumbrado**: consumo y coste del último mes, comparativa anual y previsión con dato real, «Consumo por núcleo», «Cuadros que más suben frente al año anterior» (≥ 25 % y ≥ 300 kWh más) y «Consumo diario del alumbrado» (30 días). La portada usa el mismo histórico para el gasto eléctrico municipal.
+- **Vertical Alumbrado → Consumo energético** (`assets/alumbrado-energia.js`, `GET /verticales/alumbrado/energia` y `/energia/cuadros.csv`): meses, días, curva horaria, núcleos y tabla por cuadro con su interanual. El «Consumo mensual» del resumen del vertical y `AlumbradoOverview.consumo_mes_kwh` (`consumo_fuente="welight"`) pasan a ser el último mes completo real.
+- **Recomendaciones de Dirección** (área «Alumbrado público»): cuadros con subida interanual y subida general ≥ 10 % con los cuadros comunes.
+
 ## Pendiente con SOL-X
 
 - Clave de API de **solo lectura** para el usuario de la plataforma.

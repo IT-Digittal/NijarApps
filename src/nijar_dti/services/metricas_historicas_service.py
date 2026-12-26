@@ -10,12 +10,16 @@ vertical    indicador       fuente                                         orige
 ==========  ==============  =============================================  =========
 energia     consumo_kwh     Datadis: CUPS municipales salvo alumbrado       datadis
 energia     coste_eur       consumo real × €/kWh medio de los suministros   estimado
-alumbrado   consumo_kwh     Datadis: curva horaria de los CUPS de alumbrado datadis
+alumbrado   consumo_kwh     Telegestión WeLight: kWh diarios de los cuadros welight
+alumbrado   consumo_kwh     (sin WeLight) Datadis: curva de los CUPS de     datadis
+                            alumbrado
 residuos    toneladas       siGEUS: báscula de planta (Plantas → Entradas)  sigeus
 ==========  ==============  =============================================  =========
 
 Los CUPS de alumbrado se cuentan solo en ``alumbrado`` (la portada suma ambos
-para el gasto eléctrico total, sin duplicar).
+para el gasto eléctrico total, sin duplicar). En ``alumbrado`` manda la
+telegestión WeLight (``alumbrado_energia_diaria``, todos los cuadros y
+histórico desde 2025): Datadis solo se usa en los meses que WeLight no cubre.
 
 Agua (concesionaria), accesos (aforos) e incidencias de
 seguridad (112 / Policía Local) se añadirán al registro ``CAPTURADORES`` en
@@ -52,7 +56,7 @@ logger = get_logger(__name__)
 
 MADRID = ZoneInfo("Europe/Madrid")
 FUENTE_DATADIS = "datadis"
-ORIGENES_REALES = frozenset({"datadis", "sigeus"})
+ORIGENES_REALES = frozenset({"datadis", "sigeus", "welight"})
 MARGEN_DIAS = 2  # días sin lectura tolerados al final de un mes (retraso de Datadis)
 _CERROJO_CAPTURA = 18_002_026  # clave del pg_advisory_xact_lock (una captura a la vez)
 
@@ -160,6 +164,12 @@ async def _capturar_energia(db: AsyncSession, periodo: str) -> list[ValorCaptura
 
 
 async def _capturar_alumbrado(db: AsyncSession, periodo: str) -> list[ValorCapturado]:
+    # 1.º la telegestión WeLight (consumo de cada cuadro); 2.º la curva de Datadis
+    from nijar_dti.services.alumbrado_energia_service import consumo_mes
+
+    welight = await consumo_mes(db, periodo)
+    if welight is not None and welight.completo and welight.kwh > 0:
+        return [ValorCapturado("alumbrado", "consumo_kwh", periodo, welight.kwh, "kWh", "welight")]
     sums = await _cups_reales(db, alumbrado=True)
     consumo = await _consumo_curva(db, [s.cups for s in sums], periodo)
     if consumo is None:

@@ -24,6 +24,7 @@ from nijar_dti.models.verticales import SuministroEnergia
 from nijar_dti.schemas.auth import CurrentUser
 from nijar_dti.schemas.verticales import (
     AguaOverview,
+    AlumbradoEnergia,
     AlumbradoOverview,
     CamaraCCTVOut,
     ContenedoresPage,
@@ -50,6 +51,7 @@ from nijar_dti.schemas.verticales import (
     ZonaAlumbradoOut,
 )
 from nijar_dti.services import (
+    alumbrado_energia_service,
     datadis_service,
     energia_anexos_service,
     energia_municipal_service,
@@ -82,6 +84,18 @@ async def alumbrado_overview(
     db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(_ver_alumbrado)
 ) -> AlumbradoOverview:
     return await svc.alumbrado_overview(db)
+
+
+@router.get(
+    "/alumbrado/energia",
+    response_model=AlumbradoEnergia,
+    summary="Consumo real del alumbrado (telegestión WeLight)",
+)
+async def alumbrado_energia(
+    db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(_ver_alumbrado)
+) -> AlumbradoEnergia:
+    """kWh por mes, día, núcleo y cuadro desde ``alumbrado_energia_diaria``."""
+    return await alumbrado_energia_service.resumen(db)
 
 
 @router.get(
@@ -571,6 +585,18 @@ async def export_cuadros(
     db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(_ver_alumbrado)
 ):
     return csv_response(await svc.alumbrado_cuadros(db), "alumbrado_cuadros_nijar")
+
+
+@router.get(
+    "/alumbrado/energia/cuadros.csv",
+    summary="Exportar el consumo del último mes por cuadro (CSV)",
+)
+async def export_energia_cuadros(
+    db: AsyncSession = Depends(get_db), user: CurrentUser = Depends(_ver_alumbrado)
+):
+    r = await alumbrado_energia_service.resumen(db)
+    periodo = r.ultimo_mes.periodo if r.ultimo_mes else "sin_datos"
+    return csv_response(r.cuadros, f"alumbrado_consumo_cuadros_{periodo}", excel=True)
 
 
 @router.get("/agua/sectores.csv", summary="Exportar sectores de agua (CSV)")
