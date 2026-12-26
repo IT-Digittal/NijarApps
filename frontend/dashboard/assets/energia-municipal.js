@@ -53,7 +53,9 @@ function badgeEstado(e) {
   return '<span class="bdg bdg-mut">sin datos</span>';
 }
 function badgeTipo(t) {
-  return t === "alumbrado" ? '<span class="bdg bdg-warn">alumbrado</span>' : '<span class="bdg bdg-info">edificio</span>';
+  if (t === "alumbrado") return '<span class="bdg bdg-warn">alumbrado</span>';
+  if (t === "eventual") return '<span class="bdg bdg-mut" title="Contrato de pocos días: fiestas, ferias o escenarios">eventual</span>';
+  return '<span class="bdg bdg-info">edificio</span>';
 }
 function prio(p) {
   return U().prioBadge ? U().prioBadge(p === "informativa" ? "baja" : p) : '<span class="bdg">' + esc(p) + "</span>";
@@ -94,7 +96,7 @@ window.__energiaDescargar = async (ruta, nombre) => {
   try { await descargar(ruta, nombre); } catch (e) { window.UI && UI.toast && UI.toast("No se pudo descargar: " + (e.message || e)); }
 };
 
-/* Barras apiladas por mes (alumbrado + edificios); el mes en curso, más claro */
+/* Barras apiladas por mes (edificios + eventuales + alumbrado); el mes en curso, más claro */
 function barrasMensuales(serie, hpx) {
   const w = 640, h = 200, pad = 8, base = 22;
   const n = serie.length || 1;
@@ -104,15 +106,18 @@ function barrasMensuales(serie, hpx) {
   serie.forEach((m, i) => {
     const x = pad + i * (bw + gap);
     const hE = (m.edificios_kwh / max) * (h - base - 8), hA = (m.alumbrado_kwh / max) * (h - base - 8);
+    const hV = ((m.eventuales_kwh || 0) / max) * (h - base - 8);
     const op = m.completo ? 1 : 0.4;
     s += '<rect x="' + x.toFixed(1) + '" y="' + (h - base - hE).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + hE.toFixed(1) + '" fill="#1F6FE5" opacity="' + op + '"><title>' + mesCorto(m.periodo) + " · edificios " + num(m.edificios_kwh) + " kWh</title></rect>";
-    s += '<rect x="' + x.toFixed(1) + '" y="' + (h - base - hE - hA).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + hA.toFixed(1) + '" fill="#F0B429" opacity="' + op + '"><title>' + mesCorto(m.periodo) + " · alumbrado " + num(m.alumbrado_kwh) + " kWh</title></rect>";
+    if (hV > 0) s += '<rect x="' + x.toFixed(1) + '" y="' + (h - base - hE - hV).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + hV.toFixed(1) + '" fill="#9B6BDF" opacity="' + op + '"><title>' + mesCorto(m.periodo) + " · eventuales (fiestas y ferias) " + num(m.eventuales_kwh) + " kWh</title></rect>";
+    s += '<rect x="' + x.toFixed(1) + '" y="' + (h - base - hE - hV - hA).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + hA.toFixed(1) + '" fill="#F0B429" opacity="' + op + '"><title>' + mesCorto(m.periodo) + " · alumbrado " + num(m.alumbrado_kwh) + " kWh</title></rect>";
     if (n <= 14 || i % 2 === 0) s += '<text x="' + (x + bw / 2) + '" y="' + (h - 6) + '" font-size="10" fill="#9AA7BF" text-anchor="middle" font-family="Inter,sans-serif">' + mesCorto(m.periodo) + "</text>";
   });
   return s + "</svg>";
 }
 const LEYENDA_MESES = '<div class="mini" style="display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);margin-top:6px">' +
   '<span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#1F6FE5;margin-right:5px"></span>Edificios y resto</span>' +
+  '<span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#9B6BDF;margin-right:5px"></span>Eventuales (fiestas y ferias)</span>' +
   '<span><span style="display:inline-block;width:10px;height:10px;border-radius:3px;background:#F0B429;margin-right:5px"></span>Alumbrado público</span>' +
   '<span>Más claro: mes en curso (incompleto)</span></div>';
 
@@ -146,7 +151,7 @@ async function pintarResumen(el) {
     K("Consumo de " + MESES_LARGO[+r.periodo.slice(5, 7) - 1], mwh(r.consumo_mes_kwh), r.variacion_mes_pct == null ? "Todos los suministros" : pct(r.variacion_mes_pct) + " frente al mes anterior", "ic-blue", "bolt") +
     K("Coste estimado del mes", eur(r.coste_mes_eur), "a " + num(r.precio_kwh_eur, 3) + " €/kWh · " + eur(r.coste_12m_eur) + " en 12 meses", "ic-navy", "euro", "UI.goE('costes')") +
     K("Alumbrado público", mwh(r.consumo_mes_alumbrado_kwh), pctAlum + " % del consumo · " + r.suministros_alumbrado + " suministros", "ic-gold", "bulb") +
-    K("Edificios y resto", mwh(r.consumo_mes_edificios_kwh), r.suministros_edificios + " suministros", "ic-teal", "panel") +
+    K("Edificios y resto", mwh(r.consumo_mes_edificios_kwh), r.suministros_edificios + " suministros" + (r.suministros_eventuales ? " · " + num(r.suministros_eventuales) + " eventuales aparte" + (r.consumo_mes_eventuales_kwh ? " (" + mwh(r.consumo_mes_eventuales_kwh) + ")" : "") : ""), "ic-teal", "panel", r.suministros_eventuales ? "__energiaIr('eventuales')" : undefined) +
     K("Frente al mismo mes del año pasado", r.variacion_interanual_pct == null ? "—" : pct(r.variacion_interanual_pct), r.variacion_interanual_pct == null ? "Aún sin 12 meses de lecturas de ese mes" : "consumo total", "ic-violet", "chart") +
     K("CO₂ del mes", num(r.co2_mes_t, 1) + " <small>t</small>", "Factor medio de la red eléctrica", "ic-ok", "leaf") +
     K("Contratos a revisar", num(r.contratos_a_revisar), r.contratos_a_revisar ? "Ahorro estimado " + eur(r.ahorro_potencia_eur_anio) + "/año" : "Potencias acordes al consumo", "ic-coral", "doc", "__energiaIr('revisar')") +
@@ -155,13 +160,15 @@ async function pintarResumen(el) {
   h += '<div class="grid c7-5">';
   h += card("Consumo mensual de los suministros municipales", "Últimos " + r.serie_mensual.length + " meses · MWh",
     barrasMensuales(r.serie_mensual, 190) + LEYENDA_MESES);
-  const tot = (r.consumo_mes_alumbrado_kwh + r.consumo_mes_edificios_kwh) || 1;
+  const ev = r.consumo_mes_eventuales_kwh || 0;
+  const tot = (r.consumo_mes_alumbrado_kwh + r.consumo_mes_edificios_kwh + ev) || 1;
   h += card("¿En qué se va la energía?", mesLargo(r.periodo),
     '<div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">' +
-    X().donut([{ v: r.consumo_mes_alumbrado_kwh, c: "#F0B429" }, { v: r.consumo_mes_edificios_kwh, c: "#1F6FE5" }], 140, 16, num(r.consumo_mes_kwh / 1000, 0), "MWh") +
+    X().donut([{ v: r.consumo_mes_alumbrado_kwh, c: "#F0B429" }, { v: r.consumo_mes_edificios_kwh, c: "#1F6FE5" }, { v: ev, c: "#9B6BDF" }], 140, 16, num(r.consumo_mes_kwh / 1000, 0), "MWh") +
     '<div style="flex:1;min-width:160px">' +
     '<div class="kv"><span class="k">Alumbrado público</span><span class="v">' + Math.round((r.consumo_mes_alumbrado_kwh / tot) * 100) + " %</span></div>" +
     '<div class="kv"><span class="k">Edificios y resto</span><span class="v">' + Math.round((r.consumo_mes_edificios_kwh / tot) * 100) + " %</span></div>" +
+    (ev ? '<div class="kv"><span class="k">Eventuales (fiestas y ferias)</span><span class="v">' + Math.round((ev / tot) * 100) + " %</span></div>" : "") +
     '<div class="kv"><span class="k">Potencia contratada total</span><span class="v">' + num(r.potencia_contratada_total_kw) + " kW</span></div>" +
     Object.entries(r.por_tarifa).map(([t, n]) => '<div class="kv"><span class="k">Tarifa ' + esc(t) + '</span><span class="v">' + n + " CUPS</span></div>").join("") +
     "</div></div>");
@@ -203,7 +210,7 @@ async function pintarSuministros(el) {
     '<div class="filters">' +
     '<div class="fld"><label>Buscar</label><input class="inp" id="en-q" placeholder="CUPS o dirección…" value="' + esc(filtros.buscar) + '"></div>' +
     '<div class="fld"><label>Mostrar</label><select class="sel" id="en-tipo">' +
-    opc("", "Todos", filtros.tipo) + opc("alumbrado", "Alumbrado público", filtros.tipo) + opc("edificios", "Edificios y resto", filtros.tipo) +
+    opc("", "Todos", filtros.tipo) + opc("alumbrado", "Alumbrado público", filtros.tipo) + opc("edificios", "Edificios y resto", filtros.tipo) + opc("eventuales", "Eventuales (fiestas y ferias)", filtros.tipo) +
     opc("revisar", "Potencia a revisar", filtros.tipo) + opc("autoconsumo", "Con autoconsumo", filtros.tipo) + opc("sin_datos", "Sin lecturas recientes", filtros.tipo) + "</select></div>" +
     '<div class="fld"><label>Ordenar por</label><select class="sel" id="en-orden">' +
     opc("consumo", "Consumo del mes", filtros.orden) + opc("variacion", "Mayor subida", filtros.orden) + opc("ahorro", "Ahorro de potencia", filtros.orden) +
@@ -262,7 +269,7 @@ window.__energiaFicha = async function (cups) {
   const f = d.suministro, c = d.contrato || {};
   const kv = (k, v) => '<div class="kv"><span class="k">' + k + '</span><span class="v tnum">' + v + "</span></div>";
   const pots = (c.potencias_kw || []).map((p, i) => p == null ? null : "P" + (i + 1) + " " + num(p, 2)).filter(Boolean).join(" · ");
-  let h = '<div class="dsec"><div class="t">' + (f.tipo === "alumbrado" ? "Alumbrado público" : "Edificio / dependencia") + "</div>" +
+  let h = '<div class="dsec"><div class="t">' + (f.tipo === "alumbrado" ? "Alumbrado público" : f.tipo === "eventual" ? "Suministro eventual (fiestas, ferias)" : "Edificio / dependencia") + "</div>" +
     kv("Consumo del último mes", num(f.consumo_mes_kwh) + " kWh") +
     kv("Mes anterior", num(f.consumo_mes_anterior_kwh) + ' kWh <span style="' + colorVar(f.variacion_mes_pct) + '">(' + pct(f.variacion_mes_pct) + ")</span>") +
     (f.consumo_mismo_mes_anio_anterior_kwh != null ? kv("Mismo mes del año pasado", num(f.consumo_mismo_mes_anio_anterior_kwh) + ' kWh <span style="' + colorVar(f.variacion_interanual_pct) + '">(' + pct(f.variacion_interanual_pct) + ")</span>") : "") +

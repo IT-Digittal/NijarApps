@@ -100,8 +100,39 @@ def _contrato(meta: dict[str, Any]) -> dict[str, Any]:
     return c if isinstance(c, dict) else {}
 
 
+# Un contrato de Datadis de pocos días es un suministro eventual (fiestas, ferias,
+# escenarios): Datadis solo da la ventana del último contrato, pero el CUPS se
+# reutiliza cada año, así que sus lecturas antiguas también son eventuales.
+DIAS_MAX_EVENTUAL = 60
+
+
+def _fecha_datadis(valor: Any) -> date | None:
+    try:
+        return datetime.strptime(str(valor).strip()[:10].replace("-", "/"), "%Y/%m/%d").date()
+    except ValueError:
+        return None
+
+
+def es_eventual(s: SuministroEnergia) -> bool:
+    """Suministro eventual: marcado a mano (``tipo="eventual"``) o contrato corto."""
+    tipo = (s.tipo or "").lower()
+    if tipo == "eventual":
+        return True
+    if tipo == "alumbrado":
+        return False
+    meta = s.metadatos if isinstance(s.metadatos, dict) else {}
+    desde, hasta = (
+        _fecha_datadis(meta.get("valido_desde")),
+        _fecha_datadis(meta.get("valido_hasta")),
+    )
+    return bool(desde and hasta and 0 <= (hasta - desde).days <= DIAS_MAX_EVENTUAL)
+
+
 def tipo_de(s: SuministroEnergia) -> str:
-    return "alumbrado" if (s.tipo or "").lower() == "alumbrado" else "edificio"
+    """``alumbrado``, ``eventual`` (fiestas y ferias) o ``edificio``."""
+    if (s.tipo or "").lower() == "alumbrado":
+        return "alumbrado"
+    return "eventual" if es_eventual(s) else "edificio"
 
 
 def potencia_de(s: SuministroEnergia) -> float | None:
@@ -323,7 +354,7 @@ def serie_mensual(
     periodos = [mes_anterior(a.periodo, i) for i in range(meses - 1, -2, -1)]  # + mes en curso
     salida = []
     for p in periodos:
-        alum = edif = 0.0
+        alum = edif = event = 0.0
         dias = []
         for c, d in a.datos.items():
             if cups is not None and c not in cups:
@@ -331,6 +362,8 @@ def serie_mensual(
             kwh = d.meses.get(p, 0.0)
             if tipos.get(c) == "alumbrado":
                 alum += kwh
+            elif tipos.get(c) == "eventual":
+                event += kwh
             else:
                 edif += kwh
             if p in d.dias_mes:
@@ -341,9 +374,10 @@ def serie_mensual(
         salida.append(
             MesConsumoEnergia(
                 periodo=p,
-                kwh=round(alum + edif, 1),
+                kwh=round(alum + edif + event, 1),
                 alumbrado_kwh=round(alum, 1),
                 edificios_kwh=round(edif, 1),
+                eventuales_kwh=round(event, 1),
                 completo=completo,
             )
         )
@@ -457,10 +491,12 @@ def resumen(a: Analisis) -> ResumenEnergiaMunicipal:
         suministros_total=len(a.filas),
         suministros_con_datos=len(con_datos),
         suministros_alumbrado=sum(1 for f in a.filas if f.tipo == "alumbrado"),
-        suministros_edificios=sum(1 for f in a.filas if f.tipo != "alumbrado"),
+        suministros_edificios=sum(1 for f in a.filas if f.tipo == "edificio"),
+        suministros_eventuales=sum(1 for f in a.filas if f.tipo == "eventual"),
         consumo_mes_kwh=round(consumo, 1),
         consumo_mes_alumbrado_kwh=mes.alumbrado_kwh if mes else 0.0,
         consumo_mes_edificios_kwh=mes.edificios_kwh if mes else 0.0,
+        consumo_mes_eventuales_kwh=mes.eventuales_kwh if mes else 0.0,
         variacion_mes_pct=variacion(consumo, previo.kwh if previo else None),
         variacion_interanual_pct=variacion(consumo, anio.kwh if anio else None),
         coste_mes_eur=round(consumo * cfg.precio_kwh_eur, 0),
@@ -496,7 +532,9 @@ def filtrar(
     if tipo == "alumbrado":
         salida = [f for f in salida if f.tipo == "alumbrado"]
     elif tipo == "edificios":
-        salida = [f for f in salida if f.tipo != "alumbrado"]
+        salida = [f for f in salida if f.tipo == "edificio"]
+    elif tipo == "eventuales":
+        salida = [f for f in salida if f.tipo == "eventual"]
     elif tipo == "revisar":
         salida = [f for f in salida if f.ahorro_potencia_eur_anio]
     elif tipo == "autoconsumo":
