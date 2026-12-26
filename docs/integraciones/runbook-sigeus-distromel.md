@@ -124,7 +124,7 @@ en el mapa) y deja de marcarse como demostración.
 
 | Qué | Cómo |
 |---|---|
-| Automático | bucle diario en la API a las `SIGEUS_HORA_SINCRONIZACION` (7:07 Madrid; `-1` lo desactiva) |
+| Automático | bucle diario en la API a las `SIGEUS_HORA_SINCRONIZACION` (7:07 Madrid; `-1` lo desactiva): lee el día anterior y relee los 6 previos (la báscula registra descargas con retraso; una relectura con menos filas que lo guardado se descarta) |
 | Manual | `python -m nijar_dti.workers.sincronizar_sigeus [--dia AAAA-MM-DD \| --desde AAAA-MM-DD] [--dry-run]` |
 | API | `GET /api/v1/verticales/residuos/recogidas?desde&hasta` · `POST /verticales/residuos/recogidas/sincronizar?dia=` (administrador TIC / analista) |
 

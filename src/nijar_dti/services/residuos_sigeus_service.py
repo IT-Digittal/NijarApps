@@ -560,6 +560,38 @@ async def sincronizar_dia(db: AsyncSession, dia: date) -> dict[str, Any]:
     return resultado
 
 
+def relectura_completa(nuevos: int, guardados: int | None) -> bool:
+    """Una relectura solo sustituye lo guardado si trae al menos lo mismo.
+
+    Los datos de siGEUS crecen con el retraso (descargas que se registran
+    tarde); una respuesta con menos filas es un fallo o un corte, no una corrección.
+    """
+    return nuevos >= (guardados or 0)
+
+
+async def releer_dia(db: AsyncSession, dia: date) -> dict[str, Any]:
+    """Vuelve a leer un día ya sincronizado sin perder datos si siGEUS responde de menos."""
+    from nijar_dti.services import sigeus_service
+
+    fila = (
+        await db.execute(select(RecogidaDiariaResiduos).where(RecogidaDiariaResiduos.fecha == dia))
+    ).scalar_one_or_none()
+    if fila is None:
+        return await sincronizar_dia(db, dia)
+    resultado: dict[str, Any] = {"dia": dia.isoformat()}
+    eventos = await sigeus_service.eventos_dia(dia)
+    if relectura_completa(len(eventos), fila.recogidas):
+        resultado.update(await guardar_dia(db, dia, eventos))
+    else:
+        resultado["eventos_omitidos"] = len(eventos)
+    entradas = await sigeus_service.entradas_dia(dia)
+    if relectura_completa(len(entradas), fila.descargas_planta):
+        resultado.update(await guardar_entradas(db, dia, entradas))
+    else:
+        resultado["entradas_omitidas"] = len(entradas)
+    return resultado
+
+
 # Si la API devuelve menos de esta parte del inventario guardado, la respuesta se
 # considera incompleta y no se importa (evita dar de baja contenedores por error).
 MINIMO_INVENTARIO_API = 0.8
@@ -628,8 +660,16 @@ def _segundos_hasta(hora: int, ahora: datetime | None = None) -> float:
     return (objetivo - ahora).total_seconds()
 
 
+# Días que se vuelven a leer en cada sincronización diaria (ayer incluido).
+DIAS_RELECTURA = 7
+
+
 async def sincronizacion_diaria_loop(hora: int) -> None:
-    """Cada día a la hora indicada (Madrid) guarda las recogidas del día anterior."""
+    """Cada día a la hora indicada (Madrid) guarda las recogidas del día anterior.
+
+    También relee los ``DIAS_RELECTURA - 1`` días previos: las entradas de la
+    báscula de planta llegan a veces con retraso.
+    """
     from nijar_dti.core.database import AsyncSessionLocal
     from nijar_dti.services.sigeus_service import sigeus_configurado
 
@@ -650,6 +690,23 @@ async def sincronizacion_diaria_loop(hora: int) -> None:
                     continue
                 resultado = await sincronizar_dia(db, ayer)
                 await db.commit()
+                # La báscula de planta y algunos eventos se registran con días de
+                # retraso: releer la última semana para que el mes cerrado quede
+                # completo (noviembre de 2026 pasó de 1.335 t a 1.402 t al releerlo).
+                releidos = 0
+                for atras in range(1, DIAS_RELECTURA):
+                    try:
+                        await releer_dia(db, ayer - timedelta(days=atras))
+                        await db.commit()
+                        releidos += 1
+                    except Exception as exc:  # noqa: BLE001 — el día de ayer ya está guardado
+                        await db.rollback()
+                        logger.warning(
+                            "siGEUS: no se pudo releer un día",
+                            dia=str(ayer - timedelta(days=atras)),
+                            error=str(exc)[:200],
+                        )
+                resultado["dias_releidos"] = releidos
                 try:
                     inventario = await sincronizar_inventario(db)
                     await db.commit()

@@ -165,3 +165,15 @@ class TestPanel:
         bloques = {b.titulo: b for b in panel.bloques}
         assert bloques["Toneladas descargadas en planta cada día"].tipo == "pendiente"
         assert {k.etiqueta: k for k in panel.kpis}["Toneladas a planta"].valor == "—"
+
+
+def test_relectura_no_pierde_datos():
+    """Releer la última semana solo sustituye lo guardado si trae al menos lo mismo."""
+    from nijar_dti.services.residuos_sigeus_service import DIAS_RELECTURA, relectura_completa
+
+    assert DIAS_RELECTURA >= 2
+    assert relectura_completa(13, 12)  # llegó una descarga tarde
+    assert relectura_completa(12, 12)
+    assert relectura_completa(0, None)  # día sin datos guardados
+    assert not relectura_completa(0, 12)  # respuesta vacía por un fallo: no borrar
+    assert not relectura_completa(8, 12)
