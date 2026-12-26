@@ -270,6 +270,9 @@ async def sincronizar_energia(
     }
 
 
+TRAMO_METRICAS_DIAS = 6  # /metrics/ admite como mucho 1 semana por consulta (+10 min de margen)
+
+
 async def rellenar_energia(
     db: AsyncSession,
     cliente: ClienteWeLight,
@@ -280,10 +283,13 @@ async def rellenar_energia(
     codigos: list[str] | None = None,
     max_llamadas: int = 500,
 ) -> dict[str, Any]:
-    """Histórico diario desde el contador ``Ene`` (``/metrics/``, tramos de 7 días).
+    """Histórico diario desde el contador ``Ene`` (``/metrics/``, tramos de 6 días).
 
-    Una llamada por cuadro y semana: 190 cuadros × 1 mes ≈ 950 llamadas. Se
-    detiene antes de superar ``max_llamadas``.
+    WeLight limita cada consulta a 1 semana y cada tramo pide 10 minutos de más
+    (la lectura anterior a medianoche), así que van de 6 en 6 días: 190 cuadros ×
+    1 mes ≈ 950 llamadas. No empieza si harían falta más de ``max_llamadas``. Si
+    WeLight falla en un cuadro, ese cuadro se salta entero (un hueco en el
+    contador falsearía el consumo) y se informa en ``errores``.
     """
     if hasta < desde:
         raise ValueError("La fecha final es anterior a la inicial")
@@ -291,28 +297,29 @@ async def rellenar_energia(
     pares = emparejar(await _cuadros(db), welight)
     if codigos:
         pares = {w: q for w, q in pares.items() if q.codigo in set(codigos)}
-    tramos = []
-    inicio = desde
-    while inicio <= hasta:
-        fin = min(inicio + timedelta(days=6), hasta)
-        tramos.append((inicio, fin))
-        inicio = fin + timedelta(days=1)
+    tramos = _tramos(desde, hasta, TRAMO_METRICAS_DIAS)
     necesarias = len(pares) * len(tramos)
     if necesarias > max_llamadas:
         raise ValueError(
-            f"Harían falta {necesarias} llamadas ({len(pares)} cuadros × {len(tramos)} semanas); "
-            f"el máximo es {max_llamadas}: acotar fechas o cuadros, o subir --max-llamadas"
+            f"Harían falta {necesarias} llamadas ({len(pares)} cuadros × {len(tramos)} tramos "
+            f"de {TRAMO_METRICAS_DIAS} días); el máximo es {max_llamadas}: acotar fechas o "
+            "cuadros, o subir --max-llamadas"
         )
     dias_guardados = 0
     cuadros_con_dato = 0
+    errores: list[str] = []
     for wid, q in pares.items():
         lecturas: list[tuple[int, float]] = []
-        for ini, fin in tramos:
-            # 10 minutos antes: la primera lectura del día necesita la anterior para restar
-            desde_ts = int(datetime.combine(ini, time(0), ZONA).timestamp()) - 600
-            hasta_ts = int(datetime.combine(fin + timedelta(days=1), time(0), ZONA).timestamp())
-            series = await cliente.metricas(wid, ["Ene"], desde_ts=desde_ts, hasta_ts=hasta_ts)
-            lecturas.extend(series.get("Ene") or [])
+        try:
+            for ini, fin in tramos:
+                # 10 minutos antes: la primera lectura del día necesita la anterior para restar
+                desde_ts = _ts_dia(ini) - 600
+                hasta_ts = _ts_dia(fin + timedelta(days=1))
+                series = await cliente.metricas(wid, ["Ene"], desde_ts=desde_ts, hasta_ts=hasta_ts)
+                lecturas.extend(series.get("Ene") or [])
+        except WeLightError as exc:
+            errores.append(f"{q.codigo}: {exc}")
+            continue
         por_dia = energia_por_dia(lecturas, ZONA)
         guardados = 0
         for dia, (kwh, horas) in por_dia.items():
@@ -328,6 +335,8 @@ async def rellenar_energia(
         "cuadros_con_dato": cuadros_con_dato,
         "dias_guardados": dias_guardados,
         "llamadas": necesarias,
+        "errores": len(errores),
+        "ejemplos_errores": errores[:5],
     }
 
 

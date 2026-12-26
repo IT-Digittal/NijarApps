@@ -303,12 +303,16 @@ async def test_rellenar_por_semanas_y_tope(
         date(2026, 3, 15),
         codigos=["CM-180"],
     )
-    assert r["cuadros"] == 1 and r["llamadas"] == 3  # 7 + 7 + 1 días
+    assert r["cuadros"] == 1 and r["llamadas"] == 3  # 6 + 6 + 3 días
     metricas = [p for p in api.peticiones if "/metrics/" in p.url.path]
     assert len(metricas) == 3
     primero = metricas[0].url.params
     inicio = datetime(2026, 3, 1, tzinfo=MADRID).timestamp()
     assert int(primero["start_ts"]) == int(inicio) - 600
+    # WeLight rechaza rangos de más de 1 semana: ningún tramo puede pasarse
+    assert all(
+        int(m.url.params["end_ts"]) - int(m.url.params["start_ts"]) <= 7 * 86400 for m in metricas
+    )
     with pytest.raises(ValueError, match="llamadas"):
         await svc.rellenar_energia(
             None,  # type: ignore[arg-type]
@@ -318,6 +322,24 @@ async def test_rellenar_por_semanas_y_tope(
             date(2026, 6, 30),
             max_llamadas=10,
         )
+
+
+async def test_rellenar_un_fallo_salta_el_cuadro(bd: SimpleNamespace, api: Api) -> None:
+    def con_fallo(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/metrics/1001/"):
+            return httpx.Response(400, json={"error": "Date range limited to 1 week"})
+        return api(req)
+
+    c = wl.ClienteWeLight(BASE, "u", "k", transport=httpx.MockTransport(con_fallo))
+    r = await svc.rellenar_energia(
+        None,  # type: ignore[arg-type]
+        c,
+        44,
+        date(2026, 3, 1),
+        date(2026, 3, 3),
+    )
+    assert r["cuadros"] == 2 and r["errores"] == 1
+    assert "1 week" in r["ejemplos_errores"][0]
 
 
 async def test_facturacion_un_fallo_no_para_el_resto(
